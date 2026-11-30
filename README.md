@@ -4,7 +4,7 @@
 
 ## 使用方法
 
-1. 安装 APK：`adb install app/build/outputs/apk/debug/app-debug.apk`。
+1. 安装 APK：`./gradlew installDebug`（或 `adb install -r app/build/outputs/apk/debug/app-debug.apk`）。
 2. 打开 LanFS，选择共享范围：
    - **指定目录**（默认）：点击“选择目录…”，在系统选择器中选中一个文件夹（例如 `DCIM`），再点“使用此文件夹 → 允许”。授权会一直保留。
    - **全部存储**：点击“去授权…”，在系统设置中开启“允许管理所有文件”（Android 11+）。Android 8–10 会弹出普通的存储权限请求。
@@ -40,12 +40,15 @@
 
 ## 构建与测试
 
-需要 JDK 17 和 Android SDK（platform 35）。
+需要 JDK 17 和 Android SDK（platform 35）。JDK 由 [mise](https://mise.jdx.dev) 管理，配置见 `mise.toml`；Android SDK 默认位于 `~/Library/Android/sdk`，可以通过 Android Studio 安装。
 
 ```sh
-export JAVA_HOME=$(/usr/libexec/java_home -v 17)   # 或 Homebrew 的 openjdk@17
+mise trust && mise install           # 首次：安装 JDK 17（Temurin）
 ./gradlew testDebugUnitTest assembleDebug
+./gradlew installDebug               # 构建并通过 adb 安装到已连接的手机
 ```
+
+进入项目目录后，mise 会自动设置 `JAVA_HOME`、`ANDROID_HOME`，并把 `platform-tools` 加入 `PATH`，因此可以直接使用 `adb`。小米/HyperOS 设备除了开启“USB 调试”，还要在开发者选项中开启“USB 安装”，否则安装时会报 `INSTALL_FAILED_USER_RESTRICTED`。
 
 单元测试（35 个，纯 JVM）通过 `LanServer`（与 App 相同的组装）在本机随机端口上启动真实的 HTTP 服务器，并对临时目录进行测试。覆盖范围包括：启动和停止的生命周期（停止后端口不可连接、可重新绑定）、端口占用时抛出 `BindException`、目录列举与子目录跳转、各种路径穿越写法、Range、416、304、HEAD、下载头、中文文件名、缩略图缓存与失效、大图预览（含 HEIC/DNG 查看器入口）、临时错误重试、keep-alive，以及 8 路并发下载。
 
