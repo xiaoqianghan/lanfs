@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fitsSystemWindows="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="LanFS 局域网文件服务"
+            android:textColor="#1D2330"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <!-- Status card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:id="@+id/status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="● 已停止"
+                android:textColor="#6B7385"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/url"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:fontFamily="monospace"
+                android:textColor="#2F6FED"
+                android:textIsSelectable="true"
+                android:textSize="20sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/urlHint"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="在同一局域网的电脑浏览器中打开上面的地址（点击可复制）"
+                android:textColor="#6B7385"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/error"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="#D93025"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/toggle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="启动服务" />
+        </LinearLayout>
+
+        <!-- Root folder -->
+        <TextView
+            style="@android:style/TextAppearance.Material.Subhead"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="共享范围"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/mode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp">
+
+            <RadioButton
+                android:id="@+id/modeTree"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="指定目录" />
+
+            <RadioButton
+                android:id="@+id/modeAll"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="全部存储（需要“所有文件访问”权限）" />
+        </RadioGroup>
+
+        <TextView
+            android:id="@+id/rootInfo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="#6B7385" />
+
+        <Button
+            android:id="@+id/rootAction"
+            style="@android:style/Widget.Material.Button.Borderless.Colored"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="选择目录…" />
+
+        <!-- Port -->
+        <TextView
+            style="@android:style/TextAppearance.Material.Subhead"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="端口"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/port"
+            android:layout_width="160dp"
+            android:layout_height="wrap_content"
+            android:hint="8080"
+            android:importantForAutofill="no"
+            android:inputType="number"
+            android:maxLength="5" />
+
+        <Switch
+            android:id="@+id/screenOn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="保持屏幕常亮（本页面在前台时）" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="⚠ 服务没有任何密码保护，同一局域网内的任何设备都能访问共享内容。请只在可信网络中使用，用完立即停止。"
+            android:textColor="#6B7385"
+            android:textSize="12sp" />
+    </LinearLayout>
+</ScrollView>
