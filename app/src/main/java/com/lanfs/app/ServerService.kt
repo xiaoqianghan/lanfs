@@ -13,11 +13,8 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import com.lanfs.R
-import com.lanfs.server.FileRoutes
-import com.lanfs.server.HttpServer
+import com.lanfs.server.LanServer
 import com.lanfs.thumb.BitmapThumbnailer
-import com.lanfs.thumb.ThumbnailCache
-import java.io.File
 import java.net.BindException
 
 /**
@@ -27,7 +24,7 @@ import java.net.BindException
  */
 class ServerService : Service() {
 
-    private var server: HttpServer? = null
+    private var server: LanServer? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -49,9 +46,7 @@ class ServerService : Service() {
         val ips = NetUtil.lanIPv4()
         if (ips.isEmpty()) return fail("没有可用的局域网 IPv4 地址，请先连接 Wi-Fi 或开启热点")
 
-        val thumbs = ThumbnailCache(storage, File(cacheDir, "thumbs"), BitmapThumbnailer(), maxEdge = 320)
-        val previews = ThumbnailCache(storage, File(cacheDir, "previews"), BitmapThumbnailer(quality = 88), maxEdge = 2048, concurrency = 1)
-        val http = HttpServer(port, FileRoutes(storage, thumbs, previews))
+        val http = LanServer(storage, cacheDir, BitmapThumbnailer(), port)
         try {
             http.start()
         } catch (e: BindException) {

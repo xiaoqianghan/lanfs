@@ -2,6 +2,7 @@ package com.lanfs.server
 
 import com.lanfs.storage.Entry
 import com.lanfs.storage.RelPath
+import com.lanfs.thumb.Thumbnails
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -64,7 +65,7 @@ object HtmlPage {
                     sb.append("<a class=\"tile\" href=\"").append(browseUrl(e.path, o)).append("\" title=\"").append(name).append("\">")
                     sb.append("<div class=\"thumb icon\">📁</div><div class=\"name\">").append(name).append("</div></a>")
                 }
-                Mime.isImage(e.name) -> {
+                Thumbnails.isImage(e.name) -> {
                     sb.append("<a class=\"tile img\" href=\"").append(rawUrl(e)).append("\" ").append(viewerAttrs(e)).append(" title=\"").append(name).append("\">")
                     sb.append("<div class=\"thumb\"><img loading=\"lazy\" decoding=\"async\" alt=\"\" src=\"").append(thumbUrl(e)).append("\" onerror=\"this.parentNode.classList.add('icon');this.parentNode.textContent='🖼'\"></div>")
                     sb.append("<div class=\"name\">").append(name).append("</div><div class=\"meta\">").append(formatSize(e.size)).append("</div></a>")
@@ -86,7 +87,7 @@ object HtmlPage {
             sb.append("<tr><td class=\"ic\">")
             when {
                 e.isDirectory -> sb.append("📁</td><td><a href=\"").append(browseUrl(e.path, o)).append("\">").append(name).append("</a></td><td>文件夹</td><td></td>")
-                Mime.isImage(e.name) -> sb.append("<img loading=\"lazy\" alt=\"\" src=\"").append(thumbUrl(e)).append("\"></td><td><a class=\"img\" href=\"").append(rawUrl(e)).append("\" ").append(viewerAttrs(e)).append(">").append(name).append("</a></td>")
+                Thumbnails.isImage(e.name) -> sb.append("<img loading=\"lazy\" alt=\"\" src=\"").append(thumbUrl(e)).append("\"></td><td><a class=\"img\" href=\"").append(rawUrl(e)).append("\" ").append(viewerAttrs(e)).append(">").append(name).append("</a></td>")
                 else -> sb.append("📄</td><td><a href=\"").append(rawUrl(e)).append("\" target=\"_blank\">").append(name).append("</a></td>")
             }
             if (!e.isDirectory) {
@@ -101,8 +102,7 @@ object HtmlPage {
 
     /** Attributes read by the in-page image viewer. HEIC etc. use the large JPEG preview since browsers can't show them. */
     private fun viewerAttrs(e: Entry): String {
-        val needsPreview = Mime.extension(e.name) in setOf("heic", "heif", "dng")
-        val view = if (needsPreview) thumbUrl(e) + "&amp;size=l" else rawUrl(e)
+        val view = if (Thumbnails.needsPreview(e.name)) thumbUrl(e) + "&amp;size=l" else rawUrl(e)
         return "data-i=\"1\" data-view=\"$view\" data-dl=\"${rawUrl(e, download = true)}\" data-name=\"${esc(e.name)}\""
     }
 

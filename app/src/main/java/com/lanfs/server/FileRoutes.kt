@@ -3,7 +3,8 @@ package com.lanfs.server
 import com.lanfs.storage.Entry
 import com.lanfs.storage.RelPath
 import com.lanfs.storage.Storage
-import com.lanfs.thumb.ThumbnailCache
+import com.lanfs.thumb.ThumbSize
+import com.lanfs.thumb.Thumbnails
 import java.io.FileInputStream
 
 /**
@@ -15,8 +16,7 @@ import java.io.FileInputStream
  */
 class FileRoutes(
     private val storage: Storage,
-    private val thumbs: ThumbnailCache?,
-    private val previews: ThumbnailCache? = null,
+    private val thumbs: Thumbnails,
 ) : Handler {
 
     override fun handle(request: Request): Response = when (request.path) {
@@ -73,11 +73,9 @@ class FileRoutes(
 
     private fun thumb(request: Request): Response {
         val path = parsePath(request) ?: return Response.text(403, "forbidden path")
-        val cache = (if (request.query["size"] == "l") previews else thumbs) ?: thumbs
-            ?: return Response.text(404, "thumbnails disabled")
+        val size = if (request.query["size"] == "l") ThumbSize.Preview else ThumbSize.Grid
         val entry = storage.stat(path) ?: return Response.text(404, "not found")
-        if (entry.isDirectory || !Mime.isImage(entry.name)) return Response.text(404, "not an image")
-        val file = cache.get(entry) ?: return Response.text(404, "cannot decode image")
+        val file = thumbs.get(entry, size) ?: return Response.text(404, "no thumbnail")
         return Response(200, Body.Stream(file.length()) { FileInputStream(file) })
             .header("Content-Type", "image/jpeg")
             // The page adds &v=<mtime> to the URL, so a changed photo gets a new URL.

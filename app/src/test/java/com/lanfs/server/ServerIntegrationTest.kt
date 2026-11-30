@@ -1,7 +1,6 @@
 package com.lanfs.server
 
 import com.lanfs.storage.FileStorage
-import com.lanfs.thumb.ThumbnailCache
 import com.lanfs.thumb.ThumbnailGenerator
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -14,6 +13,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.net.BindException
 import java.net.ConnectException
 import java.net.HttpURLConnection
@@ -29,8 +29,9 @@ class ServerIntegrationTest {
     @get:Rule val tmp = TemporaryFolder()
 
     private lateinit var root: File
-    private lateinit var server: HttpServer
+    private lateinit var server: LanServer
     private val generated = AtomicInteger()
+    private val flakyCalls = AtomicInteger()
     private val bigBytes = Random(42).nextBytes(5 * 1024 * 1024 + 123)
 
     private val base get() = "http://127.0.0.1:${server.localPort}"
@@ -40,6 +41,8 @@ class ServerIntegrationTest {
         File(root, "DCIM/Camera").mkdirs()
         File(root, "DCIM/Camera/IMG_1.jpg").writeBytes(byteArrayOf(1, 2, 3))
         File(root, "DCIM/Camera/broken.png").writeBytes(byteArrayOf(9))
+        File(root, "DCIM/Camera/RAW_1.dng").writeBytes(byteArrayOf(4, 5, 6))
+        File(root, "DCIM/Camera/flaky.jpg").writeBytes(byteArrayOf(7, 7))
         File(root, "文档").mkdirs()
         File(root, "文档/说明 1.txt").writeText("你好，LanFS")
         File(root, "big.bin").writeBytes(bigBytes)
@@ -47,13 +50,14 @@ class ServerIntegrationTest {
         tmp.newFile("outside.txt").writeText("secret")
 
         val storage = FileStorage(root, "内部存储")
-        val generator = ThumbnailGenerator { open, maxEdge ->
+        val generator = ThumbnailGenerator { open, maxEdge, _ ->
             generated.incrementAndGet()
             val bytes = open().use { it.readBytes() }
+            // flaky.jpg throws once, like a SAF provider hiccup.
+            if (bytes.firstOrNull() == 7.toByte() && flakyCalls.getAndIncrement() == 0) throw IOException("provider died")
             if (bytes.size < 2) null else "thumb:$maxEdge:${bytes.size}".toByteArray()
         }
-        val thumbs = ThumbnailCache(storage, tmp.newFolder("thumbs"), generator, maxEdge = 320)
-        server = HttpServer(0, FileRoutes(storage, thumbs))
+        server = LanServer(storage, tmp.newFolder("cache"), generator, port = 0)
         server.start()
     }
 
@@ -249,6 +253,25 @@ class ServerIntegrationTest {
         assertEquals(404, get("/thumb?path=DCIM/Camera/broken.png").code) // undecodable
         assertEquals(404, get("/thumb?path=DCIM/Camera/broken.png").code)
         assertEquals("failed decodes are remembered", 1, generated.get())
+    }
+
+    @Test fun previewIsLargeAndCachedSeparately() {
+        assertEquals("thumb:320:3", get("/thumb?path=DCIM/Camera/IMG_1.jpg").text)
+        assertEquals("thumb:2048:3", get("/thumb?path=DCIM/Camera/IMG_1.jpg&size=l").text)
+        assertEquals("thumb:2048:3", get("/thumb?path=DCIM/Camera/IMG_1.jpg&size=l").text)
+        assertEquals(2, generated.get())
+    }
+
+    @Test fun viewerUsesPreviewForFormatsBrowsersCannotShow() {
+        val html = get("/browse?path=DCIM%2FCamera").text
+        assertTrue(Regex("data-view=\"/thumb\\?path=DCIM%2FCamera%2FRAW_1\\.dng[^\"]*size=l\"").containsMatchIn(html))
+        assertTrue(html.contains("data-view=\"/raw?path=DCIM%2FCamera%2FIMG_1.jpg\""))
+        assertEquals("thumb:2048:3", get("/thumb?path=DCIM/Camera/RAW_1.dng&size=l").text)
+    }
+
+    @Test fun generatorExceptionsAreNotRemembered() {
+        assertEquals(404, get("/thumb?path=DCIM/Camera/flaky.jpg").code)
+        assertEquals(200, get("/thumb?path=DCIM/Camera/flaky.jpg").code)
     }
 
     // ---- protocol ----

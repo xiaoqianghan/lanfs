@@ -12,9 +12,9 @@ import java.io.InputStream
  * size), applies the EXIF orientation, and encodes a JPEG.
  * HEIC/HEIF/AVIF depend on the device's decoders (HEIF needs Android 9+).
  */
-class BitmapThumbnailer(private val quality: Int = 80) : ThumbnailGenerator {
+class BitmapThumbnailer : ThumbnailGenerator {
 
-    override fun generate(open: () -> InputStream, maxEdge: Int): ByteArray? {
+    override fun generate(open: () -> InputStream, maxEdge: Int, quality: Int): ByteArray? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         open().use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null

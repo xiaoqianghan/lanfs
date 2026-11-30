@@ -11,22 +11,23 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Turns an image into encoded thumbnail bytes (JPEG), or null if it cannot be decoded. */
 fun interface ThumbnailGenerator {
-    /** [open] may be called more than once (bounds pass, EXIF pass, decode pass). */
-    fun generate(open: () -> InputStream, maxEdge: Int): ByteArray?
+    /** [open] may be called more than once (bounds pass, EXIF pass, decode pass). [quality] is JPEG 0–100. */
+    fun generate(open: () -> InputStream, maxEdge: Int, quality: Int): ByteArray?
 }
 
 /**
- * Disk cache in front of a [ThumbnailGenerator]. Keys include size and mtime so
+ * Disk cache in front of a [ThumbnailGenerator], for one size. Built by [Thumbnails]. Keys include size and mtime so
  * an edited photo gets a fresh thumbnail. Generation is limited to a few at a
  * time so a grid of 500 photos doesn't decode 500 bitmaps at once.
  */
-class ThumbnailCache(
+internal class ThumbnailCache(
     private val storage: Storage,
     private val dir: File,
     private val generator: ThumbnailGenerator,
-    val maxEdge: Int = 320,
-    concurrency: Int = 2,
-    private val maxCacheBytes: Long = 256L * 1024 * 1024,
+    private val maxEdge: Int,
+    private val quality: Int,
+    concurrency: Int,
+    private val maxCacheBytes: Long,
 ) {
     private val permits = Semaphore(concurrency)
     private val locks = ConcurrentHashMap<String, Any>()
@@ -48,9 +49,10 @@ class ThumbnailCache(
                 permits.acquire()
                 try {
                     val bytes = try {
-                        generator.generate({ storage.open(entry.path) }, maxEdge)
+                        generator.generate({ storage.open(entry.path) }, maxEdge, quality)
                     } catch (e: Exception) {
-                        null
+                        // Possibly transient (e.g. a SAF provider hiccup): don't remember it.
+                        return null
                     } catch (e: OutOfMemoryError) {
                         null
                     }

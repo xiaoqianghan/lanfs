@@ -21,15 +21,10 @@ object Mime {
         "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     )
 
-    /** Formats the thumbnailer tries to decode (subject to the device's codecs). */
-    private val thumbnailable = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif")
-
     fun extension(name: String): String {
         val dot = name.lastIndexOf('.')
         return if (dot <= 0 || dot == name.length - 1) "" else name.substring(dot + 1).lowercase()
     }
 
     fun of(name: String): String = types[extension(name)] ?: "application/octet-stream"
-
-    fun isImage(name: String): Boolean = extension(name) in thumbnailable
 }
