@@ -20,17 +20,24 @@ class FileRoutes(
     private val thumbs: Thumbnails,
 ) : Handler {
 
-    override fun handle(request: Request): Response = when (request.path) {
-        "/" -> Response.redirect("/browse")
-        "/browse" -> browse(request)
-        "/raw" -> raw(request)
-        "/thumb" -> thumb(request)
-        "/api/list" -> Api.list(storage, request.query)
-        "/api/search" -> Api.search(storage, request.query)
-        "/llms.txt" -> Api.llmsTxt()
-        "/favicon.ico" -> Response(204)
-        else -> if (request.path.startsWith("/api/")) Api.unknownEndpoint(request.path) else Response.text(404, "not found")
+    override fun handle(request: Request): Response {
+        if (request.method == "POST") return methodNotAllowed(request.path, "GET, HEAD")
+        return when (request.path) {
+            "/" -> Response.redirect("/browse")
+            "/browse" -> browse(request)
+            "/raw" -> raw(request)
+            "/thumb" -> thumb(request)
+            "/api/list" -> Api.list(storage, request.query)
+            "/api/search" -> Api.search(storage, request.query)
+            "/llms.txt" -> Api.llmsTxt()
+            "/favicon.ico" -> Response(204)
+            else -> if (request.path.startsWith("/api/")) Api.unknownEndpoint(request.path) else Response.text(404, "not found")
+        }
     }
+
+    private fun methodNotAllowed(path: String, allow: String): Response =
+        if (path.startsWith("/api/")) Api.methodNotAllowed(path, allow)
+        else Response.text(405, "method not allowed").header("Allow", allow)
 
     private fun parsePath(request: Request): RelPath? = RelPath.parse(request.query["path"])
 

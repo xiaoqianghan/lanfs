@@ -38,6 +38,10 @@ object Api {
     fun unknownEndpoint(path: String): Response =
         errorResponse(ApiError(Code.NOT_FOUND, "no such endpoint: $path. Read /llms.txt for the API."))
 
+    fun methodNotAllowed(path: String, allow: String): Response =
+        errorResponse(ApiError(Code.METHOD_NOT_ALLOWED, "$path only answers $allow. Read /llms.txt for the API."))
+            .header("Allow", allow)
+
     /**
      * Visits entries below [SearchQuery.under] depth first, each folder's children in
      * /api/list order, so a cursor (a count of matches) points at the same place on every call.
@@ -112,7 +116,7 @@ object Api {
 
 class ApiError(val code: Code, override val message: String) : Exception(message) {
     /** Sent as `error`, lower-cased. */
-    enum class Code(val status: Int) { FORBIDDEN_PATH(403), NOT_FOUND(404), NOT_A_DIRECTORY(400), BAD_REQUEST(400) }
+    enum class Code(val status: Int) { FORBIDDEN_PATH(403), NOT_FOUND(404), NOT_A_DIRECTORY(400), BAD_REQUEST(400), METHOD_NOT_ALLOWED(405) }
 }
 
 class SearchPage(val results: List<Entry>, val nextCursor: Int?, val scanned: Int, val truncated: Boolean)

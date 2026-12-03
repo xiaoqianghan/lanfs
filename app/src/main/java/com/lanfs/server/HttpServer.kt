@@ -18,7 +18,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
- * Minimal HTTP/1.1 server: GET/HEAD, keep-alive, fixed-length bodies.
+ * Minimal HTTP/1.1 server: GET, HEAD, and POST without a request body; keep-alive; fixed-length responses.
  * Each connection is handled on a worker thread; [stop] closes the listening
  * socket and every open connection so the port is released immediately.
  */
@@ -105,8 +105,8 @@ class HttpServer(
                 }
                 val keepAlive = !"close".equals(request.header("connection"), ignoreCase = true)
                 val response = try {
-                    if (request.method != "GET" && request.method != "HEAD") {
-                        Response.text(405, "method not allowed").header("Allow", "GET, HEAD")
+                    if (request.method != "GET" && request.method != "HEAD" && request.method != "POST") {
+                        Response.text(405, "method not allowed").header("Allow", "GET, HEAD, POST")
                     } else {
                         handler.handle(request)
                     }
@@ -144,7 +144,9 @@ class HttpServer(
             if (colon <= 0) continue
             headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
         }
-        // Requests with bodies are not supported; GET/HEAD have none.
+        if ("transfer-encoding" in headers) throw BadRequest(411, "request bodies are not supported")
+        val length = headers["content-length"]?.let { it.toLongOrNull()?.takeIf { n -> n >= 0 } ?: throw BadRequest(400, "bad content-length") }
+        if (length != null && length > 0) throw BadRequest(413, "request bodies are not supported")
         val target = parts[1]
         val q = target.indexOf('?')
         val rawPath = if (q < 0) target else target.substring(0, q)

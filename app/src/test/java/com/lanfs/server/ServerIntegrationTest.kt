@@ -312,8 +312,8 @@ class ServerIntegrationTest {
         "DCIM/Camera/RAW_1.dng", "文档", "文档/说明 1.txt", "<script>.txt", "big.bin",
     )
 
-    private fun json(path: String): Pair<Int, Map<*, *>> {
-        val r = get(path)
+    private fun json(path: String, method: String = "GET"): Pair<Int, Map<*, *>> {
+        val r = get(path, method = method)
         assertEquals(path, "application/json; charset=utf-8", r.headers["content-type"])
         assertEquals(path, "no-store", r.headers["cache-control"])
         return r.code to (JsonReader(r.text).read() as Map<*, *>)
@@ -328,8 +328,8 @@ class ServerIntegrationTest {
     }
 
     /** Asserts the JSON error shape and returns its message. */
-    private fun apiError(path: String, status: Int, error: String): String {
-        val (code, body) = json(path)
+    private fun apiError(path: String, status: Int, error: String, method: String = "GET"): String {
+        val (code, body) = json(path, method)
         assertEquals(path, status, code)
         assertEquals(path, error, body["error"])
         return body["message"] as String
@@ -492,12 +492,28 @@ class ServerIntegrationTest {
     }
 
     @Test fun rejectsOtherMethodsAndGarbage() {
-        assertEquals(405, get("/browse", method = "POST").code)
+        val post = get("/browse", method = "POST")
+        assertEquals(405, post.code)
+        assertEquals("GET, HEAD", post.headers["allow"])
+        assertTrue(apiError("/api/list", 405, "method_not_allowed", method = "POST").contains("GET"))
+        assertEquals(405, get("/raw?path=big.bin", method = "PUT").code)
         Socket("127.0.0.1", server.localPort).use { s ->
             s.getOutputStream().write("NONSENSE\r\n\r\n".toByteArray())
             val resp = String(s.getInputStream().readBytes())
             assertTrue(resp, resp.startsWith("HTTP/1.1 400"))
         }
+    }
+
+    @Test fun rejectsRequestBodies() {
+        fun statusLine(headers: String) = Socket("127.0.0.1", server.localPort).use { s ->
+            s.getOutputStream().write("POST /browse HTTP/1.1\r\nHost: x\r\n${headers}Connection: close\r\n\r\n".toByteArray())
+            String(s.getInputStream().readBytes()).substringBefore("\r\n")
+        }
+        assertEquals("HTTP/1.1 413 Content Too Large", statusLine("Content-Length: 5\r\n"))
+        assertEquals("HTTP/1.1 411 Length Required", statusLine("Transfer-Encoding: chunked\r\n"))
+        assertEquals("HTTP/1.1 400 Bad Request", statusLine("Content-Length: -1\r\n"))
+        // An empty body passes, and the route answers.
+        assertEquals("HTTP/1.1 405 Method Not Allowed", statusLine("Content-Length: 0\r\n"))
     }
 
     @Test fun parallelDownloads() {
