@@ -1,5 +1,6 @@
 package com.lanfs.server
 
+import com.lanfs.meta.MediaKind
 import com.lanfs.storage.Entry
 import com.lanfs.storage.RelPath
 import com.lanfs.thumb.Thumbnails
@@ -67,7 +68,7 @@ object HtmlPage {
                     sb.append("<a class=\"tile\" href=\"").append(browseUrl(e.path, o)).append("\" title=\"").append(name).append("\">")
                     sb.append("<div class=\"thumb icon\">📁</div><div class=\"name\">").append(name).append("</div></a>")
                 }
-                Thumbnails.isImage(e.name) -> {
+                MediaKind.of(e) == MediaKind.IMAGE -> {
                     sb.append("<a class=\"tile img\" href=\"").append(rawUrl(e)).append("\" ").append(viewerAttrs(e)).append(" title=\"").append(name).append("\">")
                     sb.append("<div class=\"thumb\"><img loading=\"lazy\" decoding=\"async\" alt=\"\" src=\"").append(thumbUrl(e)).append("\" onerror=\"this.parentNode.classList.add('icon');this.parentNode.textContent='🖼'\"></div>")
                     sb.append("<div class=\"name\">").append(name).append("</div><div class=\"meta\">").append(formatSize(e.size)).append("</div></a>")
@@ -89,7 +90,7 @@ object HtmlPage {
             sb.append("<tr><td class=\"ic\">")
             when {
                 e.isDirectory -> sb.append("📁</td><td><a href=\"").append(browseUrl(e.path, o)).append("\">").append(name).append("</a></td><td>文件夹</td><td></td>")
-                Thumbnails.isImage(e.name) -> sb.append("<img loading=\"lazy\" alt=\"\" src=\"").append(thumbUrl(e)).append("\"></td><td><a class=\"img\" href=\"").append(rawUrl(e)).append("\" ").append(viewerAttrs(e)).append(">").append(name).append("</a></td>")
+                MediaKind.of(e) == MediaKind.IMAGE -> sb.append("<img loading=\"lazy\" alt=\"\" src=\"").append(thumbUrl(e)).append("\"></td><td><a class=\"img\" href=\"").append(rawUrl(e)).append("\" ").append(viewerAttrs(e)).append(">").append(name).append("</a></td>")
                 else -> sb.append("📄</td><td><a href=\"").append(rawUrl(e)).append("\" target=\"_blank\">").append(name).append("</a></td>")
             }
             if (!e.isDirectory) {

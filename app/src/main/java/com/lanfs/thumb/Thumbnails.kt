@@ -1,5 +1,6 @@
 package com.lanfs.thumb
 
+import com.lanfs.meta.MediaKind
 import com.lanfs.storage.Entry
 import com.lanfs.storage.Storage
 import java.io.File
@@ -20,9 +21,9 @@ enum class ThumbSize(
 }
 
 /**
- * Every thumbnail the server hands out. Owns which formats are thumbnailable,
- * which need a preview in the viewer, and one disk cache per [ThumbSize]
- * under [cacheDir]. [gridCacheBytes] overrides the [ThumbSize.Grid] budget.
+ * Every thumbnail the server hands out. Owns which formats need a preview in the
+ * viewer, and one disk cache per [ThumbSize] under [cacheDir]. [gridCacheBytes]
+ * overrides the [ThumbSize.Grid] budget.
  */
 class Thumbnails(
     storage: Storage,
@@ -37,7 +38,7 @@ class Thumbnails(
 
     /** JPEG file for [entry] at [size]; null for directories, non-images and undecodable files. */
     fun get(entry: Entry, size: ThumbSize): File? {
-        if (entry.isDirectory || !isImage(entry.name)) return null
+        if (MediaKind.of(entry) != MediaKind.IMAGE) return null
         return caches.getValue(size).get(entry)
     }
 
@@ -48,18 +49,9 @@ class Thumbnails(
     fun isFull(size: ThumbSize): Boolean = caches.getValue(size).isFull
 
     companion object {
-        /** Formats the thumbnailer tries to decode (subject to the device's codecs). */
-        private val thumbnailable = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "dng")
-
         /** Formats browsers cannot show; the viewer uses the [ThumbSize.Preview] JPEG instead. */
         private val previewOnly = setOf("heic", "heif", "dng")
 
-        fun isImage(name: String): Boolean = extension(name) in thumbnailable
-        fun needsPreview(name: String): Boolean = extension(name) in previewOnly
-
-        private fun extension(name: String): String {
-            val dot = name.lastIndexOf('.')
-            return if (dot <= 0 || dot == name.length - 1) "" else name.substring(dot + 1).lowercase()
-        }
+        fun needsPreview(name: String): Boolean = MediaKind.extension(name) in previewOnly
     }
 }

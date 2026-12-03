@@ -1,12 +1,12 @@
 package com.lanfs.server
 
 import com.lanfs.meta.ImageMeta
+import com.lanfs.meta.MediaKind
 import com.lanfs.meta.MetaCache
 import com.lanfs.server.ApiError.Code
 import com.lanfs.storage.Entry
 import com.lanfs.storage.RelPath
 import com.lanfs.storage.Storage
-import com.lanfs.thumb.Thumbnails
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -106,7 +106,7 @@ class Api(
 
     /** Reads (or recalls) metadata for the images among [entries] and persists anything new. */
     private fun metaFor(entries: List<Entry>): Map<Entry, ImageMeta> =
-        meta.getAll(entries.filter { hasImageMeta(it) }).also { meta.save() }
+        meta.getAll(entries.filter { MediaKind.of(it) == MediaKind.IMAGE }).also { meta.save() }
 
     private fun requireDirectory(path: RelPath) {
         val entry = storage.stat(path) ?: throw ApiError(Code.NOT_FOUND, "not found: $path")
@@ -136,9 +136,6 @@ class Api(
                 .header("Allow", allow)
 
         fun llmsTxt(): Response = Response.text(200, LLMS_TXT)
-
-        /** Entries that carry `taken`, `width` and `height`. */
-        fun hasImageMeta(e: Entry) = !e.isDirectory && Thumbnails.isImage(e.name)
     }
 
     private inline fun respond(status: Int = 200, json: () -> String): Response =
@@ -159,7 +156,7 @@ class Api(
         // Storage reports 0 when the modification time is unknown.
         val modified = if (e.lastModified == 0L) "null" else jsonString(Instant.ofEpochMilli(e.lastModified).truncatedTo(ChronoUnit.SECONDS).toString())
         append(",\"modified\":").append(modified)
-        if (hasImageMeta(e)) {
+        if (MediaKind.of(e) == MediaKind.IMAGE) {
             val image = m ?: ImageMeta.EMPTY
             append(",\"taken\":").append(image.takenText()?.let(::jsonString) ?: "null")
             append(",\"width\":").append(image.width ?: "null")
@@ -230,7 +227,7 @@ data class SearchQuery(
 ) {
     /** Whether [e]'s time filter depends on its EXIF, which [matches] then needs. */
     fun needsMeta(e: Entry): Boolean =
-        time == TimeBasis.TAKEN && (after != null || before != null) && Api.hasImageMeta(e)
+        time == TimeBasis.TAKEN && (after != null || before != null) && MediaKind.of(e) == MediaKind.IMAGE
 
     /** Every filter except [after] and [before]: the ones that need no file content. */
     fun matchesIgnoringTime(e: Entry): Boolean {
