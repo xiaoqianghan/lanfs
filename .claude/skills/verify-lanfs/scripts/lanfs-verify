@@ -33,8 +33,8 @@ ours_alive() { [ -f "$STATE/emulator.pid" ] && kill -0 "$(cat "$STATE/emulator.p
 in_mise() { (cd "$REPO" && mise exec -- "$@"); }
 
 ui_dump() {
-  adbs shell uiautomator dump /sdcard/lanfs-ui.xml >/dev/null 2>&1 || die "uiautomator dump failed"
-  adbs exec-out cat /sdcard/lanfs-ui.xml
+  adbs shell uiautomator dump /data/local/tmp/lanfs-ui.xml >/dev/null 2>&1 || die "uiautomator dump failed"
+  adbs exec-out cat /data/local/tmp/lanfs-ui.xml
 }
 # Print "text<TAB>x<TAB>y" for a resource id (short form, e.g. toggle) from the current screen.
 ui_find() {
@@ -161,6 +161,7 @@ cmd_http() { # http <name> <path-or-url> [extra curl args...]
   local ev; ev="$(evidence_dir)"
   { echo "\$ curl -sS $* '$target'"; } > "$ev/$name.cmd"
   local code; code="$(curl -sS -D "$ev/$name.headers" -o "$ev/$name.body" -w '%{http_code}' "$@" "$target")"
+  touch "$ev/$name.body"   # curl writes no file for an empty body (304, HEAD)
   echo "$code" > "$ev/$name.status"
   echo "$code $target -> $ev/$name.{headers,body}"
 }

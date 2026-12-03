@@ -32,6 +32,7 @@ Preconditions:
 
 ## Gotchas
 
-- With `-I`, curl's `-o` body file is empty by design; assert on the headers.
+- With `-I` or a 304, the `.body` file is empty by design; assert on the headers.
+- The `dl=1` header carries an ASCII fallback (`filename="____.txt"`) plus `filename*=UTF-8''…`; the UTF-8 form is the one to check.
 - `/raw` adds `Content-Security-Policy: sandbox`; a shared `.html` file opens without script. That is intended.
 - A directory path redirects to `/browse` (302). Use `-L` only when you mean to follow it.

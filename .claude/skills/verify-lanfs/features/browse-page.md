@@ -29,6 +29,9 @@ Preconditions:
 
 ## Gotchas
 
+- Claude in Chrome redacts URLs with query strings from `javascript_tool` results. Assert on booleans (`src.startsWith('/thumb?')`, `href.endsWith('dl=1')`) instead of returning the URL.
+- Sorting puts folders first in every order; “first row” assertions are about the first file row.
+
 - Ctrl/⌘-click on a tile opens the raw image in a new tab instead of the viewer; use a plain click.
 - Thumbnails are lazy-loaded; scroll the tile into view before asserting it loaded.
 - The page is static HTML with a small script; there is no client router, so every navigation is a full page load.

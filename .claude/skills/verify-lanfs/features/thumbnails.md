@@ -24,11 +24,11 @@ Preconditions:
 - **Grid thumbnail.** Run `V http t-jpg "/thumb?path=LanfsVerify%2Fphotos%2FIMG_2.jpg"`. 200, `Content-Type: image/jpeg`; `sips -g pixelWidth -g pixelHeight <evidence>/t-jpg.body` has a longest side of 320.
 - **HEIC grid and large preview.** Run `V http t-heic "/thumb?path=LanfsVerify%2Fphotos%2FDahlia.heic"` and `V http t-heic-l "/thumb?path=LanfsVerify%2Fphotos%2FDahlia.heic&size=l"`. Both 200 JPEGs; the large one's longest side is the original's or 2048, whichever is smaller.
 - **Warm.** Run `V http warm "/api/thumbs/warm?under=LanfsVerify" -X POST`. 202 and a JSON status. Poll `V http warm-state /api/thumbs/warm` until `state` is `finished`; its result counts the four seed images as generated or skipped.
-- **Warm from the page.** Open `$(V base-url)/browse?path=LanfsVerify` in a browser, click `#warm`, and capture `#wst` while it changes to a finished text such as 已完成.
-- **Cancel.** Start a warm on the whole share (`V http warm-all "/api/thumbs/warm?under=" -X POST`), then `V http cancel /api/thumbs/cancel -X POST`. The returned state is `finished` with a cancelled reason, or `idle` if it had already finished (report which).
+- **Warm from the page.** Open `$(V base-url)/browse?path=LanfsVerify` in a browser, click `#warm`, and capture `#wst` while it changes: `正在查找图片…`, a progress text such as `缩略图 12 / 300` on folders big enough to see it, then `已完成，新生成 N 张`. `#wcancel` is hidden again at the end.
+- **Cancel.** Push 300 copies of a seed JPEG to `/sdcard/LanfsVerify/many` (see Gotchas), start `V http warm-many "/api/thumbs/warm?under=LanfsVerify%2Fmany" -X POST`, and within a second `V http cancel /api/thumbs/cancel -X POST`. The response is `"state":"finished"`, `"stop":"cancelled"` with `generated` below `total`, and a later `GET /api/thumbs/warm` shows the same `generated` count. Remove the folder with `V adb shell rm -rf /sdcard/LanfsVerify/many`.
 
 ## Gotchas
 
 - Thumbnails are cached per path + size + mtime; a second request is served from cache and cannot prove decoding. Use a fresh launch to prove a decode.
-- The seed is too small for cancel to land reliably mid-job. Push a bigger folder (`V adb push <dir> /sdcard/LanfsVerify/many`) when cancel timing matters, and remove it afterwards.
+- The seed is too small for cancel to land mid-job: the emulator generates about 200 thumbnails per second, so use at least 300 images. Push a bigger folder (`V adb push <dir> /sdcard/LanfsVerify/many`) when cancel timing matters, and remove it afterwards.
 - `/api/thumbs/warm` and `/api/thumbs/cancel` reject a request body (411/413); keep curl's `-X POST` with no `-d`.
