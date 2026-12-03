@@ -169,6 +169,7 @@ class ServerIntegrationTest {
         assertTrue(html.contains("/raw?path=DCIM%2FCamera%2FIMG_1.jpg"))
         assertTrue(html.contains("上级目录"))
         assertTrue(html.contains("/browse?path=DCIM\""))
+        assertTrue("offers to pre-generate this folder", html.contains("data-under=\"DCIM/Camera\""))
     }
 
     @Test fun browseUnicodePathAndListView() {

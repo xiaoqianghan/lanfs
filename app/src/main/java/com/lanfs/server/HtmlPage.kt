@@ -7,7 +7,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Server-rendered directory page: breadcrumbs, sort/view controls, grid or list, image viewer. */
+/** Server-rendered directory page: breadcrumbs, sort/view controls, thumbnail pre-generation, grid or list, image viewer. */
 object HtmlPage {
 
     fun render(rootLabel: String, path: RelPath, entries: List<Entry>, o: BrowseOptions): String {
@@ -38,6 +38,8 @@ object HtmlPage {
         sb.append("<span class=\"sep\"></span>")
         sb.append("<a class=\"").append(if (o.view == "grid") "on" else "").append("\" href=\"").append(browseUrl(path, o.copy(view = "grid"))).append("\">网格</a>")
         sb.append("<a class=\"").append(if (o.view == "list") "on" else "").append("\" href=\"").append(browseUrl(path, o.copy(view = "list"))).append("\">列表</a>")
+        sb.append("<span class=\"sep\"></span><button id=\"warm\" data-under=\"").append(esc(path.toString()))
+        sb.append("\" title=\"在手机上为本目录和子目录里的全部图片生成缩略图\">预生成缩略图</button><span id=\"wst\"></span><button id=\"wcancel\" hidden>取消</button>")
         sb.append("</div></header><main>")
 
         val dirs = entries.count { it.isDirectory }
@@ -158,6 +160,7 @@ header{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:8px 16px;
 .crumbs{font-size:15px;font-weight:600;word-break:break-all}.crumbs span{color:var(--mut);margin:0 4px}
 .ctl{display:flex;gap:4px;align-items:center}.ctl a{padding:3px 10px;border-radius:6px;color:var(--mut)}.ctl a.on{background:var(--hl);color:var(--acc)}.ctl a:hover{text-decoration:none;color:var(--fg)}
 .sep{width:1px;height:18px;background:var(--line);margin:0 6px}
+.ctl button{font:inherit;padding:3px 10px;border:0;border-radius:6px;background:none;color:var(--acc);cursor:pointer}.ctl button:hover{background:var(--hl)}#wst{color:var(--mut);margin-left:4px}
 main{padding:12px 16px 40px}.summary{color:var(--mut);margin:0 0 12px}.empty{color:var(--mut);text-align:center;padding:60px 0}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
 .tile{display:block;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;color:var(--fg)}
@@ -190,5 +193,16 @@ items.forEach(function(a,i){a.addEventListener('click',function(e){if(e.ctrlKey|
 document.getElementById('vclose').onclick=close;document.getElementById('vprev').onclick=function(){show(cur-1)};document.getElementById('vnext').onclick=function(){show(cur+1)};
 v.addEventListener('click',function(e){if(e.target===v)close();});
 document.addEventListener('keydown',function(e){if(v.hidden)return;if(e.key==='Escape')close();else if(e.key==='ArrowLeft')show(cur-1);else if(e.key==='ArrowRight')show(cur+1);});})();
+(function(){var b=document.getElementById('warm'),c=document.getElementById('wcancel'),st=document.getElementById('wst'),seen=false,t;
+var END={complete:'已完成',cache_full:'缓存已满',cancelled:'已取消',scan_truncated:'文件过多，只处理了一部分'};
+function show(s){clearTimeout(t);c.hidden=s.state!=='running';if(s.error){st.textContent=s.message;return;}
+var where=s.under===undefined||s.under===b.dataset.under?'':(s.under||'根目录')+'：';
+if(s.state==='running'){seen=true;st.textContent=where+(s.total?'缩略图 '+s.done+' / '+s.total:'正在查找图片…');t=setTimeout(poll,1000);}
+else if(s.state==='finished'&&seen)st.textContent=where+END[s.stop]+'，新生成 '+s.generated+' 张'+(s.failed?'，'+s.failed+' 张无法解码':'');}
+function call(url,opt){fetch(url,opt).then(function(r){return r.json();}).then(show).catch(function(){});}
+function poll(){call('/api/thumbs/warm');}
+b.onclick=function(){call('/api/thumbs/warm?under='+encodeURIComponent(b.dataset.under),{method:'POST'});};
+c.onclick=function(){call('/api/thumbs/cancel',{method:'POST'});};
+poll();})();
 """.trimIndent()
 }
