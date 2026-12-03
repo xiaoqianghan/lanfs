@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Drive LanFS on a dedicated, disposable Android emulator. See ../SKILL.md.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")/../../../.." && pwd)"
+SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+ADB="$SDK/platform-tools/adb"
+EMULATOR="$SDK/emulator/emulator"
+AVDMANAGER="$SDK/cmdline-tools/latest/bin/avdmanager"
+IMAGE="system-images;android-35;google_apis;arm64-v8a"
+AVD="lanfs-verify"
+CONSOLE_PORT=5584
+SERIAL="emulator-$CONSOLE_PORT"
+PKG="com.lanfs"
+DEVICE_PORT=8080
+HOST_PORT="${LANFS_HOST_PORT:-18080}"
+BASE="http://127.0.0.1:$HOST_PORT"
+APK="$REPO/app/build/outputs/apk/debug/app-debug.apk"
+VERIFY="$REPO/.verify"
+STATE="$VERIFY/state"
+FIXTURES="$VERIFY/fixtures"
+SEED_DIR="LanfsVerify"   # under /sdcard, i.e. the share root in "全部存储" mode
+export ANDROID_AVD_HOME="$VERIFY/avd"   # private AVD dir; never touches the user's own AVDs
+
+die() { echo "lanfs-verify: $*" >&2; exit 1; }
+adbs() { "$ADB" -s "$SERIAL" "$@"; }
+run_id() { [ -f "$STATE/run_id" ] || die "no active run; run 'launch' first"; cat "$STATE/run_id"; }
+evidence_dir() {
+  local id; id="${RUN_ID:-$( [ -f "$STATE/run_id" ] && cat "$STATE/run_id" || date +%Y%m%d-%H%M%S )}"
+  local d="$VERIFY/evidence/$id"; mkdir -p "$d"; echo "$d"
+}
+ours_alive() { [ -f "$STATE/emulator.pid" ] && kill -0 "$(cat "$STATE/emulator.pid")" 2>/dev/null; }
+in_mise() { (cd "$REPO" && mise exec -- "$@"); }
+
+ui_dump() {
+  adbs shell uiautomator dump /sdcard/lanfs-ui.xml >/dev/null 2>&1 || die "uiautomator dump failed"
+  adbs exec-out cat /sdcard/lanfs-ui.xml
+}
+# Print "text<TAB>x<TAB>y" for a resource id (short form, e.g. toggle) from the current screen.
+ui_find() {
+  ui_dump | python3 -c '
+import sys, re, xml.etree.ElementTree as ET
+rid = sys.argv[1] if ":" in sys.argv[1] else "com.lanfs:id/" + sys.argv[1]
+for n in ET.fromstring(sys.stdin.read()).iter("node"):
+    if n.get("resource-id") == rid:
+        a, b, c, d = map(int, re.findall(r"\d+", n.get("bounds")))
+        print(n.get("text", "") + "\t" + str((a + c) // 2) + "\t" + str((b + d) // 2)); break
+else:
+    sys.exit(1)' "$1"
+}
+ui_text() { ui_find "$1" | cut -f1; }
+ui_tap() {
+  local row; row="$(ui_find "$1")" || die "no view with id $1 on screen"
+  adbs shell input tap "$(echo "$row" | cut -f2)" "$(echo "$row" | cut -f3)"
+}
+wait_status() { # wait until the status text starts with $1
+  for _ in $(seq 1 30); do
+    [[ "$(ui_text status 2>/dev/null || true)" == "$1"* ]] && return 0; sleep 1
+  done
+  die "status never became '$1' (now: '$(ui_text status || true)'; error: '$(ui_text error || true)')"
+}
+
+make_fixtures() {
+  [ -f "$FIXTURES/.done" ] && return 0
+  rm -rf "$FIXTURES"; mkdir -p "$FIXTURES/$SEED_DIR/photos" "$FIXTURES/$SEED_DIR/notes"
+  local src="/Library/User Pictures/Flowers"
+  cp "$src/Dahlia.heic" "$FIXTURES/$SEED_DIR/photos/Dahlia.heic"
+  sips -s format jpeg "$src/Dandelion.heic" --out "$FIXTURES/$SEED_DIR/photos/IMG_2.jpg" >/dev/null
+  sips -s format jpeg "$src/Flower.heic" --out "$FIXTURES/$SEED_DIR/photos/IMG_10.jpg" >/dev/null
+  sips -s format png "$src/Dahlia.heic" --out "$FIXTURES/$SEED_DIR/photos/flower.png" >/dev/null
+  printf 'hello from lanfs verify\n' > "$FIXTURES/$SEED_DIR/notes/readme.txt"
+  printf '中文内容\n' > "$FIXTURES/$SEED_DIR/中文文件.txt"
+  head -c 1048576 /dev/urandom > "$FIXTURES/$SEED_DIR/big.bin"
+  (cd "$FIXTURES/$SEED_DIR" && find . -type f ! -name '.*' -exec shasum -a 256 {} + | sort -k2) > "$FIXTURES/SHA256SUMS"
+  touch "$FIXTURES/.done"
+}
+
+cmd_launch() {
+  ours_alive && die "a run is already active ($(cat "$STATE/run_id")); use it or run 'cleanup'"
+  # An "offline" row is a just-killed emulator that adb has not dropped yet; only a live one is foreign.
+  "$ADB" devices | grep -qE "^$SERIAL[[:space:]]+device" && die "$SERIAL exists but was not started by this skill; refusing to drive it"
+  [ -x "$AVDMANAGER" ] || die "missing $AVDMANAGER (install Android cmdline-tools)"
+  [ -d "$SDK/system-images/android-35/google_apis/arm64-v8a" ] || die "missing $IMAGE (sdkmanager '$IMAGE')"
+  mkdir -p "$STATE"
+  local id; id="$(date +%Y%m%d-%H%M%S)"; echo "$id" > "$STATE/run_id"; export RUN_ID="$id"
+  local ev; ev="$(evidence_dir)"
+
+  if ! "$EMULATOR" -list-avds | grep -qx "$AVD"; then
+    echo "creating AVD $AVD"
+    mkdir -p "$ANDROID_AVD_HOME"
+    echo no | in_mise "$AVDMANAGER" create avd -n "$AVD" -k "$IMAGE" -d pixel_6 -p "$ANDROID_AVD_HOME/$AVD.avd" >"$STATE/avdmanager.log" 2>&1 || true
+    # avdmanager writes the .ini next to its own home; move it where the emulator looks.
+    for ini in "$HOME/.config/.android/avd/$AVD.ini" "$HOME/.android/avd/$AVD.ini"; do
+      if [ -f "$ini" ]; then mv "$ini" "$ANDROID_AVD_HOME/"; fi
+    done
+    "$EMULATOR" -list-avds | grep -qx "$AVD" || die "AVD creation failed; see $STATE/avdmanager.log"
+  fi
+  echo "building debug APK"
+  in_mise ./gradlew -q assembleDebug
+  make_fixtures
+
+  echo "booting $SERIAL (headless, wiped)"
+  nohup "$EMULATOR" -avd "$AVD" -port "$CONSOLE_PORT" -no-window -no-audio -no-boot-anim \
+    -no-snapshot -wipe-data -gpu swiftshader_indirect >"$STATE/emulator.log" 2>&1 &
+  echo $! > "$STATE/emulator.pid"
+  for i in $(seq 1 60); do
+    "$ADB" devices | grep -qE "^$SERIAL[[:space:]]+device" && break
+    ours_alive || die "emulator exited; see $STATE/emulator.log"
+    [ "$i" = 60 ] && die "emulator never appeared in adb devices"
+    sleep 2
+  done
+  for i in $(seq 1 180); do
+    [ "$(adbs shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+    ours_alive || die "emulator exited; see $STATE/emulator.log"
+    [ "$i" = 180 ] && die "boot timed out after 6 min"
+    sleep 2
+  done
+  for k in window_animation_scale transition_animation_scale animator_duration_scale; do
+    adbs shell settings put global "$k" 0
+  done
+  adbs shell input keyevent KEYCODE_WAKEUP; adbs shell wm dismiss-keyguard || true
+
+  echo "installing and granting permissions"
+  adbs install -r "$APK" >/dev/null
+  adbs shell appops set "$PKG" MANAGE_EXTERNAL_STORAGE allow
+  adbs shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS
+  adbs push "$FIXTURES/$SEED_DIR" /sdcard/ >/dev/null
+
+  echo "starting the server through the app UI"
+  adbs shell am start -W -n "$PKG/.app.MainActivity" >/dev/null
+  sleep 1
+  ui_tap modeAll
+  [ "$(ui_text port)" = "$DEVICE_PORT" ] || die "port field is '$(ui_text port)', expected $DEVICE_PORT"
+  ui_tap toggle
+  wait_status "● 运行中"
+  adbs forward "tcp:$HOST_PORT" "tcp:$DEVICE_PORT" >/dev/null
+  for _ in $(seq 1 20); do
+    [ "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/list?path=$SEED_DIR")" = 200 ] && break; sleep 1
+  done
+  adbs exec-out screencap -p > "$ev/launch-running.png"
+  echo "ready: $BASE  (run $id, evidence $ev)"
+}
+
+cmd_doctor() {
+  local bad=0 ok
+  check() { if eval "$2" >/dev/null 2>&1; then echo "ok   $1"; else echo "FAIL $1"; bad=1; fi; }
+  check "active run ($(cat "$STATE/run_id" 2>/dev/null || echo none))" '[ -f "$STATE/run_id" ]'
+  check "emulator process started by this skill is alive" 'ours_alive'
+  check "$SERIAL is online and booted" '[ "$(adbs shell getprop sys.boot_completed | tr -d "\r")" = 1 ]'
+  check "installed APK matches local build" '[ "$(adbs shell sha256sum "$(adbs shell pm path $PKG | sed "s/^package://" | tr -d "\r")" | cut -d" " -f1)" = "$(shasum -a 256 "$APK" | cut -d" " -f1)" ]'
+  check "forward tcp:$HOST_PORT -> tcp:$DEVICE_PORT is ours" 'adbs forward --list | grep -q "tcp:$HOST_PORT tcp:$DEVICE_PORT"'
+  check "app UI says running" '[[ "$(ui_text status)" == "● 运行中"* ]]'
+  check "GET $BASE/llms.txt is 200" '[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/llms.txt")" = 200 ]'
+  return $bad
+}
+
+cmd_http() { # http <name> <path-or-url> [extra curl args...]
+  [ $# -ge 2 ] || die "usage: http <name> <path> [curl args]"
+  local name="$1" target="$2"; shift 2
+  [[ "$target" == http* ]] || target="$BASE$target"
+  local ev; ev="$(evidence_dir)"
+  { echo "\$ curl -sS $* '$target'"; } > "$ev/$name.cmd"
+  local code; code="$(curl -sS -D "$ev/$name.headers" -o "$ev/$name.body" -w '%{http_code}' "$@" "$target")"
+  echo "$code" > "$ev/$name.status"
+  echo "$code $target -> $ev/$name.{headers,body}"
+}
+
+cmd_cleanup() {
+  local ev=""; [ -f "$STATE/run_id" ] && ev="$VERIFY/evidence/$(cat "$STATE/run_id")"
+  if ours_alive; then
+    adbs forward --remove "tcp:$HOST_PORT" 2>/dev/null || true
+    adbs emu kill >/dev/null 2>&1 || true
+    local pid; pid="$(cat "$STATE/emulator.pid")"
+    for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -0 "$pid" 2>/dev/null && kill "$pid" || true
+  fi
+  rm -rf "$STATE"
+  echo "cleaned up; evidence kept at ${ev:-$VERIFY/evidence}"
+}
+
+case "${1:-}" in
+  launch) cmd_launch ;;
+  doctor) cmd_doctor ;;
+  base-url) echo "$BASE" ;;
+  evidence-dir) run_id >/dev/null; evidence_dir ;;
+  ui) shift; ev="$(evidence_dir)"; ui_dump > "$ev/${1:-ui}.xml"; echo "$ev/${1:-ui}.xml" ;;
+  text) ui_text "$2" ;;
+  tap) ui_tap "$2" ;;
+  type) adbs shell input text "$2" ;;
+  shot) ev="$(evidence_dir)"; adbs exec-out screencap -p > "$ev/$2.png"; echo "$ev/$2.png" ;;
+  adb) shift; adbs "$@" ;;
+  http) shift; cmd_http "$@" ;;
+  cleanup) cmd_cleanup ;;
+  *) echo "usage: lanfs-verify launch|doctor|base-url|evidence-dir|ui [name]|text <id>|tap <id>|type <text>|shot <name>|adb <args>|http <name> <path> [curl args]|cleanup" >&2; exit 2 ;;
+esac
