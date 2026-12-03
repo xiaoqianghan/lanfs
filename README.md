@@ -75,9 +75,14 @@ curl -s "http://192.168.1.50:8080/api/search?under=DCIM&ext=jpg,jpeg,heic,dng&ti
 
 ```sh
 mise trust && mise install           # 首次：安装 JDK 17（Temurin）
+just release                         # 打包已签名的 release APK（首次自动生成本地 keystore）
+just install                         # 打包 debug 并安装到已连接的手机
+
 ./gradlew testDebugUnitTest assembleDebug
-./gradlew installDebug               # 构建并通过 adb 安装到已连接的手机
+./gradlew installDebug               # 等价于上面的 just 命令
 ```
+
+`just release` 首次运行会在 `app/` 下生成本地签名密钥库 `release.keystore` 和密码文件 `keystore.properties`（两者都已加入 `.gitignore`）。迁移到新机器时需要一起备份这两个文件，否则会丢失签名，已安装的应用无法覆盖升级。可用的配方见 `just --list`。
 
 进入项目目录后，mise 会自动设置 `JAVA_HOME`、`ANDROID_HOME`，并把 `platform-tools` 加入 `PATH`，因此可以直接使用 `adb`。小米/HyperOS 设备除了开启“USB 调试”，还要在开发者选项中开启“USB 安装”，否则安装时会报 `INSTALL_FAILED_USER_RESTRICTED`。
 
