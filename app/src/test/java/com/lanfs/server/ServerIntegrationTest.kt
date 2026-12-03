@@ -21,6 +21,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
@@ -274,6 +275,180 @@ class ServerIntegrationTest {
         assertEquals(200, get("/thumb?path=DCIM/Camera/flaky.jpg").code)
     }
 
+    // ---- JSON API ----
+
+    /** Every file and folder in the fixture, in search order. */
+    private val allPaths = listOf(
+        "DCIM", "DCIM/Camera", "DCIM/Camera/broken.png", "DCIM/Camera/flaky.jpg", "DCIM/Camera/IMG_1.jpg",
+        "DCIM/Camera/RAW_1.dng", "文档", "文档/说明 1.txt", "<script>.txt", "big.bin",
+    )
+
+    private fun json(path: String): Pair<Int, Map<*, *>> {
+        val r = get(path)
+        assertEquals(path, "application/json; charset=utf-8", r.headers["content-type"])
+        assertEquals(path, "no-store", r.headers["cache-control"])
+        return r.code to (JsonReader(r.text).read() as Map<*, *>)
+    }
+
+    private fun objects(body: Map<*, *>, key: String) = (body[key] as List<*>).map { it as Map<*, *> }
+
+    private fun search(query: String): List<String> {
+        val (code, body) = json("/api/search?$query")
+        assertEquals(query, 200, code)
+        return objects(body, "results").map { it["path"] as String }
+    }
+
+    /** Asserts the JSON error shape and returns its message. */
+    private fun apiError(path: String, status: Int, error: String): String {
+        val (code, body) = json(path)
+        assertEquals(path, status, code)
+        assertEquals(path, error, body["error"])
+        return body["message"] as String
+    }
+
+    private fun touch(path: String, instant: String) =
+        assertTrue(File(root, path).setLastModified(Instant.parse(instant).toEpochMilli()))
+
+    @Test fun apiListsFoldersAsJson() {
+        File(root, "say \"hi\".txt").writeText("q")
+        val (code, top) = json("/api/list")
+        assertEquals(200, code)
+        assertEquals("", top["path"])
+        val entries = objects(top, "entries")
+        assertEquals(listOf("DCIM", "文档", "<script>.txt", "big.bin", "say \"hi\".txt"), entries.map { it["name"] })
+
+        val dcim = entries[0]
+        assertEquals("dir", dcim["type"])
+        assertFalse(dcim.containsKey("size") || dcim.containsKey("mime") || dcim.containsKey("raw"))
+        assertEquals("/raw?path=%3Cscript%3E.txt", entries[2]["raw"])
+        assertEquals(bigBytes.size.toLong(), entries[3]["size"])
+        assertEquals("application/octet-stream", entries[3]["mime"])
+        assertEquals("q", get(entries[4]["raw"] as String).text)
+
+        touch("文档/说明 1.txt", "2020-01-01T08:30:00.789Z")
+        val (_, doc) = json("/api/list?path=" + Http.encode("文档"))
+        assertEquals("文档", doc["path"])
+        val note = objects(doc, "entries").single()
+        assertEquals("文档/说明 1.txt", note["path"])
+        assertEquals("file", note["type"])
+        assertEquals("你好，LanFS".toByteArray().size.toLong(), note["size"])
+        assertEquals("2020-01-01T08:30:00Z", note["modified"])
+        assertEquals("text/plain; charset=utf-8", note["mime"])
+        assertEquals("你好，LanFS", get(note["raw"] as String).text)
+    }
+
+    @Test fun apiListErrorsAreJson() {
+        for (p in listOf("..", "../outside.txt", "DCIM/../../outside.txt", "%2E%2E/outside.txt", "..%5Coutside.txt")) {
+            apiError("/api/list?path=$p", 403, "forbidden_path")
+        }
+        apiError("/api/list?path=nope", 404, "not_found")
+        apiError("/api/list?path=big.bin", 400, "not_a_directory")
+        assertTrue(apiError("/api/list?dir=DCIM", 400, "bad_request").contains("dir"))
+        assertTrue(apiError("/api/lsit", 404, "not_found").contains("/llms.txt"))
+    }
+
+    @Test fun searchMatchesEveryWordOfTheName() {
+        assertEquals(listOf("DCIM/Camera/IMG_1.jpg"), search("q=img"))
+        assertEquals(listOf("DCIM/Camera/IMG_1.jpg"), search("q=JPG%20%201"))
+        assertEquals(listOf("文档/说明 1.txt"), search("q=" + Http.encode("说明")))
+        assertEquals(allPaths, search("q=%20"))
+    }
+
+    @Test fun searchFiltersByExtensionAndType() {
+        assertEquals(listOf("DCIM/Camera/flaky.jpg", "DCIM/Camera/IMG_1.jpg", "DCIM/Camera/RAW_1.dng"), search("ext=jpg,DNG"))
+        assertEquals(listOf("文档/说明 1.txt", "<script>.txt"), search("ext=.txt"))
+        assertEquals(listOf("DCIM", "DCIM/Camera", "文档"), search("type=dir"))
+        assertEquals(allPaths - listOf("DCIM", "DCIM/Camera", "文档"), search("type=file"))
+    }
+
+    @Test fun searchUnderAFolder() {
+        assertEquals(listOf("DCIM/Camera"), search("under=DCIM&type=dir"))
+        assertEquals(listOf("DCIM/Camera/IMG_1.jpg"), search("under=DCIM%2FCamera&q=img"))
+        apiError("/api/search?under=..%2Foutside.txt", 403, "forbidden_path")
+        apiError("/api/search?under=nope", 404, "not_found")
+        apiError("/api/search?under=big.bin", 400, "not_a_directory")
+    }
+
+    @Test fun searchFiltersByModifiedTime() {
+        touch("DCIM/Camera/IMG_1.jpg", "2020-01-01T08:30:00Z")
+        touch("DCIM/Camera/RAW_1.dng", "2019-06-15T12:00:00Z")
+        // Every other entry was written during setUp.
+        assertEquals(listOf("DCIM/Camera/IMG_1.jpg"), search("after=2020-01-01&before=2020-01-02"))
+        assertEquals(listOf("DCIM/Camera/RAW_1.dng"), search("before=2020-01-01"))
+        // after is inclusive, before is exclusive.
+        assertEquals(listOf("DCIM/Camera/IMG_1.jpg"), search("after=2020-01-01T08:30:00Z&before=2020-01-01T08:30:01Z"))
+        assertEquals(listOf("DCIM/Camera/RAW_1.dng"), search("before=2020-01-01T08:30:00Z"))
+        assertEquals(listOf("DCIM/Camera/IMG_1.jpg"), search("after=2020-01-01T16:30:00%2B08:00&before=2020-01-02"))
+    }
+
+    @Test fun searchFiltersBySizeAndNeverReturnsFolders() {
+        assertEquals(listOf("big.bin"), search("min_size=1000"))
+        assertEquals(listOf("DCIM/Camera/broken.png", "DCIM/Camera/flaky.jpg", "<script>.txt"), search("max_size=2"))
+        assertEquals(listOf("DCIM/Camera/flaky.jpg", "DCIM/Camera/IMG_1.jpg", "DCIM/Camera/RAW_1.dng"), search("min_size=2&max_size=3"))
+    }
+
+    @Test fun searchPagesThroughEveryResultOnce() {
+        val (_, everything) = json("/api/search")
+        assertEquals(allPaths, objects(everything, "results").map { it["path"] })
+        assertEquals(null, everything["next_cursor"])
+        assertEquals(allPaths.size.toLong(), everything["scanned"])
+        assertEquals(false, everything["truncated"])
+
+        val seen = ArrayList<String>()
+        var cursor: String? = null
+        var pages = 0
+        do {
+            val (code, page) = json("/api/search?limit=3" + (cursor?.let { "&cursor=$it" } ?: ""))
+            assertEquals(200, code)
+            seen += objects(page, "results").map { it["path"] as String }
+            cursor = page["next_cursor"] as String?
+            pages++
+        } while (cursor != null)
+        assertEquals(allPaths, seen)
+        assertEquals(4, pages)
+
+        // A last page that is exactly full has no cursor to an empty page.
+        val (_, last) = json("/api/search?limit=5&cursor=5")
+        assertEquals(allPaths.drop(5), objects(last, "results").map { it["path"] })
+        assertEquals(null, last["next_cursor"])
+    }
+
+    @Test fun searchStopsAtTheScanBudget() {
+        val storage = FileStorage(root)
+        val stopped = Api.walk(storage, SearchQuery(), budget = 4)
+        assertEquals(allPaths.take(4), stopped.results.map { it.path.toString() })
+        assertTrue(stopped.truncated)
+        assertEquals(null, stopped.nextCursor)
+
+        val exact = Api.walk(storage, SearchQuery(), budget = allPaths.size)
+        assertFalse(exact.truncated)
+        assertEquals(allPaths, exact.results.map { it.path.toString() })
+    }
+
+    @Test fun searchRejectsBadParameters() {
+        val cases = listOf(
+            "limit=0" to "limit", "limit=1001" to "limit", "limit=ten" to "limit",
+            "cursor=-1" to "cursor", "cursor=abc" to "cursor", "type=folder" to "type",
+            "after=yesterday" to "after", "before=2026-13-01" to "before",
+            "after=2020-01-01T16:30:00+08:00" to "after", // unencoded + decodes to a space
+            "min_size=-1" to "min_size", "max_size=1k" to "max_size",
+            "name=IMG" to "name", "%01=x" to "\u0001",
+        )
+        for ((query, param) in cases) {
+            val message = apiError("/api/search?$query", 400, "bad_request")
+            assertTrue("$query: $message", message.contains(param))
+        }
+    }
+
+    @Test fun llmsTxtDocumentsTheApi() {
+        val r = get("/llms.txt")
+        assertEquals(200, r.code)
+        assertEquals("text/plain; charset=utf-8", r.headers["content-type"])
+        val doc = r.text
+        val expected = listOf("/api/list", "/api/search", "/raw", "/thumb", "next_cursor", "truncated") + SearchQuery.PARAMS.map { "`$it`" }
+        for (word in expected) assertTrue("llms.txt should mention $word", doc.contains(word))
+    }
+
     // ---- protocol ----
 
     @Test fun keepAliveServesSequentialRequestsOnOneSocket() {
@@ -304,5 +479,92 @@ class ServerIntegrationTest {
         threads.forEach { it.start() }
         threads.forEach { it.join(30_000) }
         assertEquals(8, ok.get())
+    }
+}
+
+/** Strict JSON reader for the tests, so every API assertion also proves the body parses. */
+private class JsonReader(private val s: String) {
+    private var i = 0
+
+    fun read(): Any? = value().also {
+        skipSpace()
+        check(i == s.length) { "trailing data at $i: $s" }
+    }
+
+    private fun skipSpace() {
+        while (i < s.length && s[i] in " \t\r\n") i++
+    }
+
+    private fun expect(c: Char) {
+        skipSpace()
+        check(i < s.length && s[i] == c) { "expected '$c' at $i: $s" }
+        i++
+    }
+
+    private fun value(): Any? {
+        skipSpace()
+        return when (s[i]) {
+            '{' -> LinkedHashMap<String, Any?>().also { m ->
+                items('}') {
+                    skipSpace()
+                    val key = string()
+                    expect(':')
+                    m[key] = value()
+                }
+            }
+            '[' -> ArrayList<Any?>().also { list -> items(']') { list += value() } }
+            '"' -> string()
+            else -> {
+                val start = i
+                while (i < s.length && (s[i].isLetterOrDigit() || s[i] == '-')) i++
+                when (val word = s.substring(start, i)) {
+                    "true" -> true
+                    "false" -> false
+                    "null" -> null
+                    else -> word.toLongOrNull() ?: error("bad value '$word' at $start: $s")
+                }
+            }
+        }
+    }
+
+    /** Reads comma-separated items from the opening bracket at [i] through [close]. */
+    private inline fun items(close: Char, readItem: () -> Unit) {
+        i++
+        skipSpace()
+        if (s[i] == close) {
+            i++
+            return
+        }
+        while (true) {
+            readItem()
+            skipSpace()
+            val c = s[i++]
+            if (c == close) return
+            check(c == ',') { "expected ',' or '$close' at ${i - 1}: $s" }
+        }
+    }
+
+    private fun string(): String {
+        check(s[i] == '"') { "expected string at $i: $s" }
+        i++
+        val out = StringBuilder()
+        while (true) {
+            val c = s[i++]
+            when {
+                c == '"' -> return out.toString()
+                c < ' ' -> error("raw control character at ${i - 1}: $s")
+                c != '\\' -> out.append(c)
+                else -> when (val e = s[i++]) {
+                    '"', '\\', '/' -> out.append(e)
+                    'n' -> out.append('\n')
+                    't' -> out.append('\t')
+                    'r' -> out.append('\r')
+                    'b' -> out.append('\b')
+                    'f' -> out.append('\u000c')
+                    'u' -> out.append(s.substring(i, i + 4).toInt(16).toChar()).also { i += 4 }
+                    else -> error("bad escape \\$e at ${i - 1}: $s")
+                }
+            }
+        }
     }
 }

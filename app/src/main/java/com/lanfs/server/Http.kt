@@ -44,6 +44,11 @@ class Response(
         fun html(html: String) =
             Response(200, Body.Bytes(html.toByteArray())).header("Content-Type", "text/html; charset=utf-8")
 
+        fun json(status: Int, body: String) =
+            Response(status, Body.Bytes(body.toByteArray()))
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("Cache-Control", "no-store")
+
         fun redirect(location: String) = Response(302).header("Location", location)
     }
 }

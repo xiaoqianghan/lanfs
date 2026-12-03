@@ -13,6 +13,7 @@ import java.io.FileInputStream
  *  - `GET /browse?path=&sort=&order=&view=` → HTML directory page
  *  - `GET /raw?path=[&dl=1]`          → file bytes (Range supported); dl=1 forces download
  *  - `GET /thumb?path=[&size=l]`      → JPEG thumbnail (EXIF-rotated, cached); size=l is a large preview
+ *  - `GET /api/list`, `/api/search`, `/llms.txt` → JSON API for agents, see [Api]
  */
 class FileRoutes(
     private val storage: Storage,
@@ -24,8 +25,11 @@ class FileRoutes(
         "/browse" -> browse(request)
         "/raw" -> raw(request)
         "/thumb" -> thumb(request)
+        "/api/list" -> Api.list(storage, request.query)
+        "/api/search" -> Api.search(storage, request.query)
+        "/llms.txt" -> Api.llmsTxt()
         "/favicon.ico" -> Response(204)
-        else -> Response.text(404, "not found")
+        else -> if (request.path.startsWith("/api/")) Api.unknownEndpoint(request.path) else Response.text(404, "not found")
     }
 
     private fun parsePath(request: Request): RelPath? = RelPath.parse(request.query["path"])

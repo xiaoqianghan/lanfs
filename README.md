@@ -27,8 +27,17 @@
 | `GET /browse?path=&sort=name\|time\|size&order=asc\|desc&view=grid\|list` | 目录页面（HTML） |
 | `GET /raw?path=[&dl=1]` | 以流式方式返回原始文件；支持 `Range`（视频可拖动进度）、`ETag`/304、`HEAD`；`dl=1` 时强制下载 |
 | `GET /thumb?path=[&size=l]` | JPEG 缩略图（最长边 320px，已按 EXIF 方向矫正，带磁盘缓存）；`size=l` 返回 2048px 预览 |
+| `GET /api/list?path=` | 列出一个目录，返回 JSON；文件夹在前，按名称自然排序 |
+| `GET /api/search?q=&under=&type=&ext=&after=&before=&min_size=&max_size=&limit=&cursor=` | 递归搜索，返回 JSON；可按文件名关键词、类型、扩展名、修改时间和大小过滤，用 `cursor` 分页 |
+| `GET /llms.txt` | 写给 AI Agent 的接口说明（纯文本，英文） |
 
 `path` 是相对于共享根目录的路径，需要 URL 编码，例如 `DCIM%2FCamera`。
+
+### 给 AI Agent 使用
+
+让电脑上的 AI Agent 先读取 `/llms.txt`，例如 `http://192.168.1.50:8080/llms.txt`。这份文档列出了全部接口和参数、条目的 JSON 格式、错误码和分页方式，并附有 `curl` 示例。Agent 用 `/api/list` 和 `/api/search` 获取 JSON，不需要解析 HTML 页面；下载文件仍然使用 `/raw`。
+
+`/api/*` 的错误也是 JSON，格式为 `{"error":"not_found","message":"…"}`。一次搜索最多扫描 20 万个条目，超过时返回 `"truncated":true`，此时应缩小 `under` 范围或增加过滤条件。
 
 ## 设计要点
 
@@ -50,7 +59,7 @@ mise trust && mise install           # 首次：安装 JDK 17（Temurin）
 
 进入项目目录后，mise 会自动设置 `JAVA_HOME`、`ANDROID_HOME`，并把 `platform-tools` 加入 `PATH`，因此可以直接使用 `adb`。小米/HyperOS 设备除了开启“USB 调试”，还要在开发者选项中开启“USB 安装”，否则安装时会报 `INSTALL_FAILED_USER_RESTRICTED`。
 
-单元测试（35 个，纯 JVM）通过 `LanServer`（与 App 相同的组装）在本机随机端口上启动真实的 HTTP 服务器，并对临时目录进行测试。覆盖范围包括：启动和停止的生命周期（停止后端口不可连接、可重新绑定）、端口占用时抛出 `BindException`、目录列举与子目录跳转、各种路径穿越写法、Range、416、304、HEAD、下载头、中文文件名、缩略图缓存与失效、大图预览（含 HEIC/DNG 查看器入口）、临时错误重试、keep-alive，以及 8 路并发下载。
+单元测试（46 个，纯 JVM）通过 `LanServer`（与 App 相同的组装）在本机随机端口上启动真实的 HTTP 服务器，并对临时目录进行测试。覆盖范围包括：启动和停止的生命周期（停止后端口不可连接、可重新绑定）、端口占用时抛出 `BindException`、目录列举与子目录跳转、各种路径穿越写法、Range、416、304、HEAD、下载头、中文文件名、缩略图缓存与失效、大图预览（含 HEIC/DNG 查看器入口）、临时错误重试、keep-alive、8 路并发下载，以及 JSON 接口（目录列举、搜索的各项过滤、游标分页、扫描上限、参数错误）和 `/llms.txt`。测试数量可用 `grep -r '@Test' app/src/test | wc -l` 核对。
 
 ## 已在模拟器上验证（Android 15，arm64）
 
