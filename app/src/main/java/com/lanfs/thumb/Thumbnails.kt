@@ -4,7 +4,7 @@ import com.lanfs.storage.Entry
 import com.lanfs.storage.Storage
 import java.io.File
 
-/** The renditions the web UI asks for. Disk budgets add up to the ~256MB the README promises. */
+/** The renditions the web UI asks for. Disk budgets add up to the ~1.1GB the README promises. */
 enum class ThumbSize(
     internal val maxEdge: Int,
     internal val quality: Int,
@@ -13,7 +13,7 @@ enum class ThumbSize(
     internal val dirName: String,
 ) {
     /** Grid / list tile. */
-    Grid(maxEdge = 320, quality = 80, concurrency = 2, cacheBytes = 160L shl 20, dirName = "thumbs"),
+    Grid(maxEdge = 320, quality = 80, concurrency = 2, cacheBytes = 1L shl 30, dirName = "thumbs"),
 
     /** Viewer stand-in for formats browsers cannot display (see [Thumbnails.needsPreview]). */
     Preview(maxEdge = 2048, quality = 88, concurrency = 1, cacheBytes = 96L shl 20, dirName = "previews"),
@@ -22,12 +22,17 @@ enum class ThumbSize(
 /**
  * Every thumbnail the server hands out. Owns which formats are thumbnailable,
  * which need a preview in the viewer, and one disk cache per [ThumbSize]
- * under [cacheDir].
+ * under [cacheDir]. [gridCacheBytes] overrides the [ThumbSize.Grid] budget.
  */
-class Thumbnails(storage: Storage, cacheDir: File, generator: ThumbnailGenerator) {
-
+class Thumbnails(
+    storage: Storage,
+    cacheDir: File,
+    generator: ThumbnailGenerator,
+    gridCacheBytes: Long = ThumbSize.Grid.cacheBytes,
+) {
     private val caches = ThumbSize.entries.associateWith {
-        ThumbnailCache(storage, File(cacheDir, it.dirName), generator, it.maxEdge, it.quality, it.concurrency, it.cacheBytes)
+        val budget = if (it == ThumbSize.Grid) gridCacheBytes else it.cacheBytes
+        ThumbnailCache(storage, File(cacheDir, it.dirName), generator, it.maxEdge, it.quality, it.concurrency, budget)
     }
 
     /** JPEG file for [entry] at [size]; null for directories, non-images and undecodable files. */

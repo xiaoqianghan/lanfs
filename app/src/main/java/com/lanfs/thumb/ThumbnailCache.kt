@@ -7,7 +7,7 @@ import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** Turns an image into encoded thumbnail bytes (JPEG), or null if it cannot be decoded. */
 fun interface ThumbnailGenerator {
@@ -32,7 +32,9 @@ internal class ThumbnailCache(
     private val permits = Semaphore(concurrency)
     private val locks = ConcurrentHashMap<String, Any>()
     private val failed: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val writes = AtomicInteger()
+
+    /** Bytes on disk. Counted on first use rather than at server start, which runs on the main thread. */
+    private val used by lazy { AtomicLong(dir.listFiles()?.sumOf { it.length() } ?: 0) }
 
     init { dir.mkdirs() }
 
@@ -70,17 +72,13 @@ internal class ThumbnailCache(
         } finally {
             locks.remove(key)
         }
-        if (writes.incrementAndGet() % 200 == 0) trim()
+        if (used.addAndGet(file.length()) > maxCacheBytes) trim()
         return file
     }
 
-    fun clear() {
-        dir.listFiles()?.forEach { it.delete() }
-        failed.clear()
-    }
-
-    /** Deletes oldest thumbnails once the cache exceeds [maxCacheBytes]. */
-    internal fun trim() {
+    /** Deletes oldest thumbnails once the cache exceeds [maxCacheBytes], down to 3/4 of it. */
+    @Synchronized
+    private fun trim() {
         val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: return
         var total = files.sumOf { it.length() }
         for (f in files) {
@@ -88,6 +86,7 @@ internal class ThumbnailCache(
             total -= f.length()
             f.delete()
         }
+        used.set(total)
     }
 
     private fun key(e: Entry): String {

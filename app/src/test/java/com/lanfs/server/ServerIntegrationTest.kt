@@ -34,6 +34,13 @@ class ServerIntegrationTest {
     private val generated = AtomicInteger()
     private val flakyCalls = AtomicInteger()
     private val bigBytes = Random(42).nextBytes(5 * 1024 * 1024 + 123)
+    private val generator = ThumbnailGenerator { open, maxEdge, _ ->
+        generated.incrementAndGet()
+        val bytes = open().use { it.readBytes() }
+        // flaky.jpg throws once, like a SAF provider hiccup.
+        if (bytes.firstOrNull() == 7.toByte() && flakyCalls.getAndIncrement() == 0) throw IOException("provider died")
+        if (bytes.size < 2) null else "thumb:$maxEdge:${bytes.size}".toByteArray()
+    }
 
     private val base get() = "http://127.0.0.1:${server.localPort}"
 
@@ -50,19 +57,30 @@ class ServerIntegrationTest {
         File(root, "<script>.txt").writeText("x")
         tmp.newFile("outside.txt").writeText("secret")
 
-        val storage = FileStorage(root, "内部存储")
-        val generator = ThumbnailGenerator { open, maxEdge, _ ->
-            generated.incrementAndGet()
-            val bytes = open().use { it.readBytes() }
-            // flaky.jpg throws once, like a SAF provider hiccup.
-            if (bytes.firstOrNull() == 7.toByte() && flakyCalls.getAndIncrement() == 0) throw IOException("provider died")
-            if (bytes.size < 2) null else "thumb:$maxEdge:${bytes.size}".toByteArray()
-        }
-        server = LanServer(storage, tmp.newFolder("cache"), generator, port = 0)
+        server = LanServer(FileStorage(root, "内部存储"), tmp.newFolder("cache"), generator, port = 0)
         server.start()
     }
 
     @After fun tearDown() = server.stop()
+
+    /** Replaces [server] with one whose grid thumbnails get [gridCacheBytes]; returns its cache folder. */
+    private fun restartWithGridBudget(gridCacheBytes: Long): File {
+        server.stop()
+        val cache = tmp.newFolder()
+        server = LanServer(FileStorage(root, "内部存储"), cache, generator, port = 0, gridCacheBytes)
+        server.start()
+        return cache
+    }
+
+    /** Adds Photos/p0.jpg … p{count-1}.jpg, each a minute newer than the last. Each fake thumbnail is 12 bytes. */
+    private fun addPhotos(count: Int): List<String> = (0 until count).map { i ->
+        val path = "Photos/p$i.jpg"
+        val f = File(root, path)
+        f.parentFile!!.mkdirs()
+        f.writeBytes(ByteArray(10) { 1 })
+        assertTrue(f.setLastModified(1_600_000_000_000 + i * 60_000L))
+        path
+    }
 
     private class Resp(val code: Int, val headers: Map<String, String>, val body: ByteArray) {
         val text get() = String(body)
@@ -277,6 +295,13 @@ class ServerIntegrationTest {
     @Test fun generatorExceptionsAreNotRemembered() {
         assertEquals(404, get("/thumb?path=DCIM/Camera/flaky.jpg").code)
         assertEquals(200, get("/thumb?path=DCIM/Camera/flaky.jpg").code)
+    }
+
+    @Test fun thumbnailCacheStaysWithinItsBudget() {
+        val cache = restartWithGridBudget(50)
+        for (p in addPhotos(10)) assertEquals(200, get("/thumb?path=$p").code)
+        val bytes = cache.walk().filter { it.isFile }.sumOf { it.length() }
+        assertTrue("$bytes bytes cached", bytes in 1..50)
     }
 
     // ---- JSON API ----
