@@ -89,7 +89,11 @@ class ServerIntegrationTest {
         assertTrue(s.isRunning)
         Socket("127.0.0.1", port).close() // connectable
         // An idle keep-alive connection must not keep the port busy after stop().
+        // Serve one request on it first, so the server has surely accepted it.
         val idle = Socket("127.0.0.1", port)
+        idle.getOutputStream().write("GET / HTTP/1.1\r\n\r\n".toByteArray())
+        val reply = StringBuilder()
+        while (!reply.endsWith("\r\n\r\nok")) reply.append(idle.getInputStream().read().also { check(it >= 0) }.toChar())
         s.stop()
         assertFalse(s.isRunning)
         try {
