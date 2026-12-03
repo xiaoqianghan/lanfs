@@ -60,6 +60,7 @@ fun interface Handler {
 object Http {
     fun reason(status: Int): String = when (status) {
         200 -> "OK"
+        202 -> "Accepted"
         204 -> "No Content"
         206 -> "Partial Content"
         302 -> "Found"

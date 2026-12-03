@@ -33,6 +33,17 @@ object Api {
         "{\"results\":${jsonArray(page.results)},\"next_cursor\":$cursor,\"scanned\":${page.scanned},\"truncated\":${page.truncated}}"
     }
 
+    fun startWarm(storage: Storage, warmer: ThumbWarmer, query: Map<String, String>): Response = respond(202) {
+        rejectUnknown(query, listOf("under"))
+        val under = parsePath(query["under"], "under")
+        requireDirectory(storage, under)
+        warmJson(warmer.start(under))
+    }
+
+    fun warmState(warmer: ThumbWarmer): Response = Response.json(200, warmJson(warmer.state))
+
+    fun cancelWarm(warmer: ThumbWarmer): Response = Response.json(200, warmJson(warmer.cancel()))
+
     fun llmsTxt(): Response = Response.text(200, LLMS_TXT)
 
     fun unknownEndpoint(path: String): Response =
@@ -70,9 +81,9 @@ object Api {
         return SearchPage(results, nextCursor = null, scanned, truncated = false)
     }
 
-    private inline fun respond(json: () -> String): Response =
+    private inline fun respond(status: Int = 200, json: () -> String): Response =
         try {
-            Response.json(200, json())
+            Response.json(status, json())
         } catch (e: ApiError) {
             errorResponse(e)
         }
@@ -83,6 +94,14 @@ object Api {
     private fun requireDirectory(storage: Storage, path: RelPath) {
         val entry = storage.stat(path) ?: throw ApiError(Code.NOT_FOUND, "not found: $path")
         if (!entry.isDirectory) throw ApiError(Code.NOT_A_DIRECTORY, "not a directory: $path")
+    }
+
+    private fun warmJson(s: WarmState): String = when (s) {
+        WarmState.Idle -> "{\"state\":\"idle\"}"
+        is WarmState.Running -> "{\"state\":\"running\",\"under\":${jsonString(s.under.toString())},\"total\":${s.total}," +
+            "\"done\":${s.done},\"generated\":${s.generated},\"failed\":${s.failed}}"
+        is WarmState.Finished -> "{\"state\":\"finished\",\"under\":${jsonString(s.under.toString())},\"total\":${s.total}," +
+            "\"generated\":${s.generated},\"failed\":${s.failed},\"stop\":\"${s.stop.name.lowercase()}\"}"
     }
 
     private fun jsonArray(entries: List<Entry>) = entries.joinToString(",", "[", "]") { entryJson(it) }
@@ -217,9 +236,9 @@ private fun parseTime(s: String): Long? = try {
 private val LLMS_TXT = """
 # LanFS
 
-> LanFS serves one folder of an Android phone over HTTP on the local network. Access is read-only, and there is no login. Start here: this file describes every endpoint an agent needs. Use the JSON endpoints. Do not scrape the HTML pages under /browse.
+> LanFS serves one folder of an Android phone over HTTP on the local network. Files are read-only, and there is no login. Start here: this file describes every endpoint an agent needs. Use the JSON endpoints. Do not scrape the HTML pages under /browse.
 
-In the examples, BASE is the address you fetched this file from, such as http://192.168.1.50:8080. Every endpoint answers GET and HEAD.
+In the examples, BASE is the address you fetched this file from, such as http://192.168.1.50:8080. Every endpoint answers GET and HEAD, except the POST endpoints under /api/thumbs. A POST has no body: send its parameters in the query string.
 
 ## Paths
 
@@ -280,6 +299,28 @@ Returns the file bytes with a matching `Content-Type`. Supports one `Range: byte
 
 Returns a JPEG thumbnail of an image, 320 px on the longest edge. Add `&size=l` for a 2048 px preview, which also works for HEIC and DNG. Returns 404 for files without a thumbnail.
 
+## POST /api/thumbs/warm?under=FOLDER
+
+Makes the 320 px /thumb thumbnails for every image below `under` ahead of time, so a person who opens those folders sees them at once. Default `under`: the shared folder. The phone works in the background, newest images first, and the request returns 202 with the job state right away. Starting the folder that is already running changes nothing. Starting another folder cancels the running job.
+
+## GET /api/thumbs/warm
+
+Returns the job state:
+
+    {"state":"idle"}
+    {"state":"running","under":"DCIM","total":5678,"done":1234,"generated":1200,"failed":2}
+    {"state":"finished","under":"DCIM","total":5678,"generated":5600,"failed":3,"stop":"complete"}
+
+- `total` is the number of images found. It is 0 while the phone is still scanning the folder.
+- `done` counts the images handled so far.
+- `generated` counts the thumbnails this job made. Images that already had one are not counted, so a repeated job reports few or none.
+- `failed` counts images the phone could not decode.
+- `stop` says why the job ended: `complete`; `cache_full` when the thumbnail cache had no more room, after the newest images got theirs; `cancelled`; or `scan_truncated` when the folder holds more than 200000 entries and only the scanned ones got thumbnails.
+
+## POST /api/thumbs/cancel
+
+Cancels the running job and returns its state.
+
 ## Errors
 
 Every /api error is JSON with a fixed `error` code. Errors from /raw and /thumb are plain text.
@@ -292,6 +333,7 @@ Every /api error is JSON with a fixed `error` code. Errors from /raw and /thumb 
 | 400 | `not_a_directory` | `path` or `under` names a file. |
 | 403 | `forbidden_path` | Invalid path, or a folder the phone cannot read. |
 | 404 | `not_found` | No such path, or no such endpoint. |
+| 405 | `method_not_allowed` | Wrong method, such as GET on /api/thumbs/cancel. The `Allow` header lists the right ones. |
 
 ## Examples
 
@@ -302,6 +344,10 @@ Every /api error is JSON with a fixed `error` code. Errors from /raw and /thumb 
 
     # JPEG and HEIC photos changed since 2026-12-01, 50 per page.
     curl -s "${'$'}BASE/api/search?under=DCIM&ext=jpg,heic&after=2026-12-01&limit=50"
+
+    # Make the thumbnails for DCIM ahead of time, then check on the job.
+    curl -s -X POST "${'$'}BASE/api/thumbs/warm?under=DCIM"
+    curl -s "${'$'}BASE/api/thumbs/warm"
 
     # Download the first PDF whose name contains "invoice".
     raw=${'$'}(curl -s "${'$'}BASE/api/search?q=invoice&ext=pdf&limit=1" | jq -r '.results[0].raw')

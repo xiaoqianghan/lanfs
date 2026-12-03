@@ -14,14 +14,20 @@ import java.io.FileInputStream
  *  - `GET /raw?path=[&dl=1]`          → file bytes (Range supported); dl=1 forces download
  *  - `GET /thumb?path=[&size=l]`      → JPEG thumbnail (EXIF-rotated, cached); size=l is a large preview
  *  - `GET /api/list`, `/api/search`, `/llms.txt` → JSON API for agents, see [Api]
+ *  - `POST /api/thumbs/warm?under=`, `GET /api/thumbs/warm`, `POST /api/thumbs/cancel` → grid thumbnail pre-generation, see [ThumbWarmer]
  */
 class FileRoutes(
     private val storage: Storage,
     private val thumbs: Thumbnails,
+    private val warmer: ThumbWarmer,
 ) : Handler {
 
     override fun handle(request: Request): Response {
-        if (request.method == "POST") return methodNotAllowed(request.path, "GET, HEAD")
+        if (request.method == "POST") return when (request.path) {
+            "/api/thumbs/warm" -> Api.startWarm(storage, warmer, request.query)
+            "/api/thumbs/cancel" -> Api.cancelWarm(warmer)
+            else -> methodNotAllowed(request.path, "GET, HEAD")
+        }
         return when (request.path) {
             "/" -> Response.redirect("/browse")
             "/browse" -> browse(request)
@@ -29,6 +35,8 @@ class FileRoutes(
             "/thumb" -> thumb(request)
             "/api/list" -> Api.list(storage, request.query)
             "/api/search" -> Api.search(storage, request.query)
+            "/api/thumbs/warm" -> Api.warmState(warmer)
+            "/api/thumbs/cancel" -> methodNotAllowed(request.path, "POST")
             "/llms.txt" -> Api.llmsTxt()
             "/favicon.ico" -> Response(204)
             else -> if (request.path.startsWith("/api/")) Api.unknownEndpoint(request.path) else Response.text(404, "not found")

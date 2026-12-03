@@ -41,6 +41,12 @@ class Thumbnails(
         return caches.getValue(size).get(entry)
     }
 
+    /** Whether [entry] has a cached thumbnail at [size], without making one. */
+    fun has(entry: Entry, size: ThumbSize): Boolean = caches.getValue(size).has(entry)
+
+    /** Whether the [size] cache holds as much as its trims leave, so filling it further ends in evictions. */
+    fun isFull(size: ThumbSize): Boolean = caches.getValue(size).isFull
+
     companion object {
         /** Formats the thumbnailer tries to decode (subject to the device's codecs). */
         private val thumbnailable = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "dng")

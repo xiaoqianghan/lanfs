@@ -36,7 +36,15 @@ internal class ThumbnailCache(
     /** Bytes on disk. Counted on first use rather than at server start, which runs on the main thread. */
     private val used by lazy { AtomicLong(dir.listFiles()?.sumOf { it.length() } ?: 0) }
 
+    /** What [trim] leaves behind. */
+    private val lowWater = maxCacheBytes * 3 / 4
+
+    /** True once the cache holds as much as [trim] leaves behind, so filling it further ends in evictions. */
+    val isFull: Boolean get() = used.get() >= lowWater
+
     init { dir.mkdirs() }
+
+    fun has(entry: Entry): Boolean = File(dir, "${key(entry)}.jpg").isFile
 
     /** Returns the cached thumbnail file for [entry], generating it if needed. */
     fun get(entry: Entry): File? {
@@ -76,13 +84,13 @@ internal class ThumbnailCache(
         return file
     }
 
-    /** Deletes oldest thumbnails once the cache exceeds [maxCacheBytes], down to 3/4 of it. */
+    /** Deletes oldest thumbnails once the cache exceeds [maxCacheBytes], down to [lowWater]. */
     @Synchronized
     private fun trim() {
         val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: return
         var total = files.sumOf { it.length() }
         for (f in files) {
-            if (total <= maxCacheBytes * 3 / 4) break
+            if (total <= lowWater) break
             total -= f.length()
             f.delete()
         }

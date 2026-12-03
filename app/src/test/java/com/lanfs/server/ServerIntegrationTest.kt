@@ -22,6 +22,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
@@ -34,7 +35,10 @@ class ServerIntegrationTest {
     private val generated = AtomicInteger()
     private val flakyCalls = AtomicInteger()
     private val bigBytes = Random(42).nextBytes(5 * 1024 * 1024 + 123)
+    /** While set, thumbnail generation waits for it. */
+    @Volatile private var hold: CountDownLatch? = null
     private val generator = ThumbnailGenerator { open, maxEdge, _ ->
+        hold?.await()
         generated.incrementAndGet()
         val bytes = open().use { it.readBytes() }
         // flaky.jpg throws once, like a SAF provider hiccup.
@@ -469,12 +473,106 @@ class ServerIntegrationTest {
         }
     }
 
+    // ---- thumbnail pre-generation ----
+
+    private fun warm(under: String): Map<*, *> {
+        val (code, state) = json("/api/thumbs/warm?under=" + Http.encode(under), "POST")
+        assertEquals(202, code)
+        return state
+    }
+
+    /** Polls the warm state until [until] accepts it. */
+    private fun awaitWarm(until: (Map<*, *>) -> Boolean = { it["state"] == "finished" }): Map<*, *> {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (true) {
+            val (code, state) = json("/api/thumbs/warm")
+            assertEquals(200, code)
+            if (until(state)) return state
+            assertTrue("still $state", System.currentTimeMillis() < deadline)
+            Thread.sleep(10)
+        }
+    }
+
+    private fun finished(under: String, total: Long, generated: Long, failed: Long, stop: String) =
+        mapOf("state" to "finished", "under" to under, "total" to total, "generated" to generated, "failed" to failed, "stop" to stop)
+
+    @Test fun warmMakesGridThumbnailsBeforeTheBrowserAsks() {
+        val photos = addPhotos(5)
+        assertEquals(mapOf("state" to "idle"), json("/api/thumbs/warm").second)
+        val started = warm("Photos")
+        assertEquals("running", started["state"])
+        assertEquals("Photos", started["under"])
+        assertEquals(finished("Photos", total = 5, generated = 5, failed = 0, stop = "complete"), awaitWarm())
+        assertEquals(5, generated.get())
+
+        for (p in photos) assertEquals("thumb:320:10", get("/thumb?path=$p").text)
+        assertEquals("the browser finds every thumbnail made", 5, generated.get())
+
+        warm("Photos")
+        assertEquals(finished("Photos", total = 5, generated = 0, failed = 0, stop = "complete"), awaitWarm())
+        assertEquals(5, generated.get())
+    }
+
+    @Test fun warmCountsImagesItCannotDecode() {
+        warm("DCIM")
+        // broken.png does not decode, and flaky.jpg throws on its first read.
+        assertEquals(finished("DCIM", total = 4, generated = 2, failed = 2, stop = "complete"), awaitWarm())
+    }
+
+    @Test fun warmStopsWhenTheCacheIsFullAfterTheNewestPhotos() {
+        restartWithGridBudget(50)
+        val photos = addPhotos(10)
+        warm("Photos")
+        // Trims leave 37 of the 50 bytes, and the fourth 12-byte thumbnail passes that.
+        assertEquals(finished("Photos", total = 10, generated = 4, failed = 0, stop = "cache_full"), awaitWarm())
+        for (p in photos.takeLast(4)) assertEquals(200, get("/thumb?path=$p").code)
+        assertEquals("the newest photos were warmed", 4, generated.get())
+        assertEquals(200, get("/thumb?path=${photos[5]}").code)
+        assertEquals(5, generated.get())
+    }
+
+    @Test fun warmCanBeCancelled() {
+        val (_, idle) = json("/api/thumbs/cancel", "POST")
+        assertEquals(mapOf("state" to "idle"), idle)
+
+        addPhotos(5)
+        val gate = CountDownLatch(1)
+        hold = gate
+        warm("Photos")
+        // The scan is done and the first thumbnail waits for the gate.
+        awaitWarm { it["total"] == 5L }
+        assertEquals("starting the same folder again keeps the run", 5L, warm("Photos")["total"])
+        val (code, cancelled) = json("/api/thumbs/cancel", "POST")
+        assertEquals(200, code)
+        assertEquals("finished", cancelled["state"])
+        assertEquals("cancelled", cancelled["stop"])
+        assertEquals(cancelled, json("/api/thumbs/warm").second)
+
+        gate.countDown()
+        // The warmer runs one job at a time, so this one ends after the cancelled one stops.
+        warm("文档")
+        assertEquals(finished("文档", total = 0, generated = 0, failed = 0, stop = "complete"), awaitWarm())
+        assertEquals("the cancelled run made only the thumbnail in progress", 1, generated.get())
+    }
+
+    @Test fun warmRejectsBadFoldersAndMethods() {
+        apiError("/api/thumbs/warm?under=..%2Foutside.txt", 403, "forbidden_path", method = "POST")
+        apiError("/api/thumbs/warm?under=nope", 404, "not_found", method = "POST")
+        apiError("/api/thumbs/warm?under=big.bin", 400, "not_a_directory", method = "POST")
+        assertTrue(apiError("/api/thumbs/warm?path=DCIM", 400, "bad_request", method = "POST").contains("path"))
+        apiError("/api/thumbs/cancel", 405, "method_not_allowed")
+        assertEquals(mapOf("state" to "idle"), json("/api/thumbs/warm").second)
+    }
+
     @Test fun llmsTxtDocumentsTheApi() {
         val r = get("/llms.txt")
         assertEquals(200, r.code)
         assertEquals("text/plain; charset=utf-8", r.headers["content-type"])
         val doc = r.text
-        val expected = listOf("/api/list", "/api/search", "/raw", "/thumb", "next_cursor", "truncated") + SearchQuery.PARAMS.map { "`$it`" }
+        val expected = listOf("/api/list", "/api/search", "/raw", "/thumb", "/api/thumbs/warm", "/api/thumbs/cancel", "next_cursor", "truncated") +
+            SearchQuery.PARAMS.map { "`$it`" } +
+            WarmState.Stop.entries.map { "`${it.name.lowercase()}`" } +
+            ApiError.Code.entries.map { "`${it.name.lowercase()}`" }
         for (word in expected) assertTrue("llms.txt should mention $word", doc.contains(word))
     }
 
