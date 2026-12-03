@@ -1,5 +1,6 @@
 package com.lanfs.server
 
+import com.lanfs.meta.MetaCache
 import com.lanfs.storage.FileStorage
 import com.lanfs.thumb.ThumbnailGenerator
 import org.junit.After
@@ -449,12 +450,13 @@ class ServerIntegrationTest {
 
     @Test fun searchStopsAtTheScanBudget() {
         val storage = FileStorage(root)
-        val stopped = Api.walk(storage, SearchQuery(), budget = 4)
+        val api = Api(storage, MetaCache(storage, file = null))
+        val stopped = api.walk(SearchQuery(), budget = 4)
         assertEquals(allPaths.take(4), stopped.results.map { it.path.toString() })
         assertTrue(stopped.truncated)
         assertEquals(null, stopped.nextCursor)
 
-        val exact = Api.walk(storage, SearchQuery(), budget = allPaths.size)
+        val exact = api.walk(SearchQuery(), budget = allPaths.size)
         assertFalse(exact.truncated)
         assertEquals(allPaths, exact.results.map { it.path.toString() })
     }
@@ -462,7 +464,7 @@ class ServerIntegrationTest {
     @Test fun searchRejectsBadParameters() {
         val cases = listOf(
             "limit=0" to "limit", "limit=1001" to "limit", "limit=ten" to "limit",
-            "cursor=-1" to "cursor", "cursor=abc" to "cursor", "type=folder" to "type",
+            "cursor=-1" to "cursor", "cursor=abc" to "cursor", "type=folder" to "type", "time=exif" to "time",
             "after=yesterday" to "after", "before=2026-13-01" to "before",
             "after=2020-01-01T16:30:00+08:00" to "after", // unencoded + decodes to a space
             "min_size=-1" to "min_size", "max_size=1k" to "max_size",
@@ -627,7 +629,7 @@ class ServerIntegrationTest {
 }
 
 /** Strict JSON reader for the tests, so every API assertion also proves the body parses. */
-private class JsonReader(private val s: String) {
+internal class JsonReader(private val s: String) {
     private var i = 0
 
     fun read(): Any? = value().also {

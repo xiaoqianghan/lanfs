@@ -1,5 +1,6 @@
 package com.lanfs.server
 
+import com.lanfs.meta.MetaCache
 import com.lanfs.server.WarmState.Running
 import com.lanfs.server.WarmState.Stop
 import com.lanfs.storage.Entry
@@ -75,7 +76,9 @@ class ThumbWarmer(private val storage: Storage, private val thumbs: Thumbnails) 
         val listing = object : Storage by storage {
             override fun list(path: RelPath) = if (state === started) storage.list(path) else null
         }
-        val scan = Api.walk(listing, SearchQuery(under = started.under, isDirectory = false, limit = Int.MAX_VALUE))
+        // No time filter, so the walk reads no file content and this cache stays empty.
+        val scan = Api(listing, MetaCache(listing, file = null))
+            .walk(SearchQuery(under = started.under, isDirectory = false, limit = Int.MAX_VALUE))
         val images = scan.results.filter { Thumbnails.isImage(it.name) }.sortedByDescending { it.lastModified }
         var current = started.copy(total = images.size)
         if (!advance(started, current)) return

@@ -20,11 +20,12 @@ class FileRoutes(
     private val storage: Storage,
     private val thumbs: Thumbnails,
     private val warmer: ThumbWarmer,
+    private val api: Api,
 ) : Handler {
 
     override fun handle(request: Request): Response {
         if (request.method == "POST") return when (request.path) {
-            "/api/thumbs/warm" -> Api.startWarm(storage, warmer, request.query)
+            "/api/thumbs/warm" -> api.startWarm(warmer, request.query)
             "/api/thumbs/cancel" -> Api.cancelWarm(warmer)
             else -> methodNotAllowed(request.path, "GET, HEAD")
         }
@@ -33,8 +34,8 @@ class FileRoutes(
             "/browse" -> browse(request)
             "/raw" -> raw(request)
             "/thumb" -> thumb(request)
-            "/api/list" -> Api.list(storage, request.query)
-            "/api/search" -> Api.search(storage, request.query)
+            "/api/list" -> api.list(request.query)
+            "/api/search" -> api.search(request.query)
             "/api/thumbs/warm" -> Api.warmState(warmer)
             "/api/thumbs/cancel" -> methodNotAllowed(request.path, "POST")
             "/llms.txt" -> Api.llmsTxt()

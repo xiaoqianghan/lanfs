@@ -1,77 +1,100 @@
 package com.lanfs.server
 
+import com.lanfs.meta.ImageMeta
+import com.lanfs.meta.MetaCache
 import com.lanfs.server.ApiError.Code
 import com.lanfs.storage.Entry
 import com.lanfs.storage.RelPath
 import com.lanfs.storage.Storage
+import com.lanfs.thumb.Thumbnails
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeParseException
 import java.time.temporal.ChronoUnit
 
-/** JSON endpoints for scripts and AI agents. [LLMS_TXT], served at `/llms.txt`, is their documentation. */
-object Api {
-    const val SCAN_BUDGET = 200_000
-
-    private val NAME_ORDER = BrowseOptions.from(emptyMap())
-
-    fun list(storage: Storage, query: Map<String, String>): Response = respond {
+/**
+ * JSON endpoints for scripts and AI agents. [LLMS_TXT], served at `/llms.txt`, is their documentation.
+ *
+ * [zone] is the phone's time zone, used for EXIF times recorded without an offset.
+ * [metaTimeBudgetMs] bounds how long one search spends reading EXIF before it returns a short
+ * page with a cursor to continue; the work is cached, so the next page starts where it stopped.
+ */
+class Api(
+    private val storage: Storage,
+    private val meta: MetaCache,
+    private val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    private val metaTimeBudgetMs: Long = META_TIME_BUDGET_MS,
+    private val lookahead: Int = LOOKAHEAD,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    fun list(query: Map<String, String>): Response = respond {
         rejectUnknown(query, listOf("path"))
         val path = parsePath(query["path"], "path")
-        requireDirectory(storage, path)
+        requireDirectory(path)
         val children = storage.list(path) ?: throw ApiError(Code.FORBIDDEN_PATH, "cannot read directory: $path")
-        "{\"path\":${jsonString(path.toString())},\"entries\":${jsonArray(FileRoutes.sort(children, NAME_ORDER))}}"
+        val sorted = FileRoutes.sort(children, NAME_ORDER)
+        "{\"path\":${jsonString(path.toString())},\"entries\":${jsonArray(sorted, metaFor(sorted))}}"
     }
 
-    fun search(storage: Storage, query: Map<String, String>): Response = respond {
+    fun search(query: Map<String, String>): Response = respond {
         val q = SearchQuery.parse(query)
-        requireDirectory(storage, q.under)
-        val page = walk(storage, q)
+        requireDirectory(q.under)
+        val page = walk(q)
         val cursor = page.nextCursor?.let { "\"$it\"" } ?: "null"
-        "{\"results\":${jsonArray(page.results)},\"next_cursor\":$cursor,\"scanned\":${page.scanned},\"truncated\":${page.truncated}}"
+        "{\"results\":${jsonArray(page.results, metaFor(page.results))},\"next_cursor\":$cursor," +
+            "\"scanned\":${page.scanned},\"truncated\":${page.truncated},\"time_zone\":${jsonString(zone().id)}}"
     }
 
-    fun startWarm(storage: Storage, warmer: ThumbWarmer, query: Map<String, String>): Response = respond(202) {
+    fun startWarm(warmer: ThumbWarmer, query: Map<String, String>): Response = respond(202) {
         rejectUnknown(query, listOf("under"))
         val under = parsePath(query["under"], "under")
-        requireDirectory(storage, under)
+        requireDirectory(under)
         warmJson(warmer.start(under))
     }
-
-    fun warmState(warmer: ThumbWarmer): Response = Response.json(200, warmJson(warmer.state))
-
-    fun cancelWarm(warmer: ThumbWarmer): Response = Response.json(200, warmJson(warmer.cancel()))
-
-    fun llmsTxt(): Response = Response.text(200, LLMS_TXT)
-
-    fun unknownEndpoint(path: String): Response =
-        errorResponse(ApiError(Code.NOT_FOUND, "no such endpoint: $path. Read /llms.txt for the API."))
-
-    fun methodNotAllowed(path: String, allow: String): Response =
-        errorResponse(ApiError(Code.METHOD_NOT_ALLOWED, "$path only answers $allow. Read /llms.txt for the API."))
-            .header("Allow", allow)
 
     /**
      * Visits entries below [SearchQuery.under] depth first, each folder's children in
      * /api/list order, so a cursor (a count of matches) points at the same place on every call.
-     * Stops after [budget] visited entries.
+     * Stops after [budget] visited entries, or once reading EXIF has used up [metaTimeBudgetMs].
+     *
+     * EXIF is read only for images a `time=taken` bound has to test, and only after every
+     * cheaper filter passed: the next [lookahead] such files at a time, in parallel.
      */
-    fun walk(storage: Storage, q: SearchQuery, budget: Int = SCAN_BUDGET): SearchPage {
+    fun walk(q: SearchQuery, budget: Int = SCAN_BUDGET): SearchPage {
+        val zone = zone()
+        val deadline = clock() + metaTimeBudgetMs
+        var batches = 0
         val pending = ArrayDeque<Entry>()
         fun enqueueChildren(dir: RelPath) {
             storage.list(dir)?.let { pending.addAll(0, FileRoutes.sort(it, NAME_ORDER)) }
         }
+        fun needsRead(e: Entry) = q.needsMeta(e) && q.matchesIgnoringTime(e) && meta.cached(e) == null
         enqueueChildren(q.under)
         val results = ArrayList<Entry>()
         var skipped = 0
         var scanned = 0
         while (pending.isNotEmpty()) {
             if (scanned == budget) return SearchPage(results, nextCursor = null, scanned, truncated = true)
-            val entry = pending.removeFirst()
+            val entry = pending.first()
+            var info: ImageMeta? = null
+            if (q.needsMeta(entry) && q.matchesIgnoringTime(entry)) {
+                info = meta.cached(entry)
+                if (info == null) {
+                    // Out of time: hand back what we have. The cursor counts matches, so it resumes here.
+                    if (batches > 0 && clock() >= deadline) {
+                        return SearchPage(results, nextCursor = q.offset + results.size, scanned, truncated = false)
+                    }
+                    val batch = pending.asSequence().take(lookahead).filter(::needsRead).toList()
+                    info = meta.getAll(batch)[entry]
+                    batches++
+                }
+            }
+            pending.removeFirst()
             scanned++
-            if (q.matches(entry)) when {
+            if (q.matches(entry, info, zone)) when {
                 skipped < q.offset -> skipped++
                 results.size < q.limit -> results += entry
                 else -> return SearchPage(results, nextCursor = q.offset + q.limit, scanned, truncated = false)
@@ -81,6 +104,43 @@ object Api {
         return SearchPage(results, nextCursor = null, scanned, truncated = false)
     }
 
+    /** Reads (or recalls) metadata for the images among [entries] and persists anything new. */
+    private fun metaFor(entries: List<Entry>): Map<Entry, ImageMeta> =
+        meta.getAll(entries.filter { hasImageMeta(it) }).also { meta.save() }
+
+    private fun requireDirectory(path: RelPath) {
+        val entry = storage.stat(path) ?: throw ApiError(Code.NOT_FOUND, "not found: $path")
+        if (!entry.isDirectory) throw ApiError(Code.NOT_A_DIRECTORY, "not a directory: $path")
+    }
+
+    companion object {
+        const val SCAN_BUDGET = 200_000
+
+        /** Long enough to read a few thousand photos over SAF, short enough for an agent's HTTP timeout. */
+        const val META_TIME_BUDGET_MS = 10_000L
+
+        /** Files read together: enough to keep [MetaCache]'s threads busy, few enough that little is read past the page. */
+        const val LOOKAHEAD = 64
+
+        private val NAME_ORDER = BrowseOptions.from(emptyMap())
+
+        fun unknownEndpoint(path: String): Response =
+            errorResponse(ApiError(Code.NOT_FOUND, "no such endpoint: $path. Read /llms.txt for the API."))
+
+        fun warmState(warmer: ThumbWarmer): Response = Response.json(200, warmJson(warmer.state))
+
+        fun cancelWarm(warmer: ThumbWarmer): Response = Response.json(200, warmJson(warmer.cancel()))
+
+        fun methodNotAllowed(path: String, allow: String): Response =
+            errorResponse(ApiError(Code.METHOD_NOT_ALLOWED, "$path only answers $allow. Read /llms.txt for the API."))
+                .header("Allow", allow)
+
+        fun llmsTxt(): Response = Response.text(200, LLMS_TXT)
+
+        /** Entries that carry `taken`, `width` and `height`. */
+        fun hasImageMeta(e: Entry) = !e.isDirectory && Thumbnails.isImage(e.name)
+    }
+
     private inline fun respond(status: Int = 200, json: () -> String): Response =
         try {
             Response.json(status, json())
@@ -88,25 +148,10 @@ object Api {
             errorResponse(e)
         }
 
-    private fun errorResponse(e: ApiError) =
-        Response.json(e.code.status, "{\"error\":${jsonString(e.code.name.lowercase())},\"message\":${jsonString(e.message)}}")
+    private fun jsonArray(entries: List<Entry>, meta: Map<Entry, ImageMeta>) =
+        entries.joinToString(",", "[", "]") { entryJson(it, meta[it]) }
 
-    private fun requireDirectory(storage: Storage, path: RelPath) {
-        val entry = storage.stat(path) ?: throw ApiError(Code.NOT_FOUND, "not found: $path")
-        if (!entry.isDirectory) throw ApiError(Code.NOT_A_DIRECTORY, "not a directory: $path")
-    }
-
-    private fun warmJson(s: WarmState): String = when (s) {
-        WarmState.Idle -> "{\"state\":\"idle\"}"
-        is WarmState.Running -> "{\"state\":\"running\",\"under\":${jsonString(s.under.toString())},\"total\":${s.total}," +
-            "\"done\":${s.done},\"generated\":${s.generated},\"failed\":${s.failed}}"
-        is WarmState.Finished -> "{\"state\":\"finished\",\"under\":${jsonString(s.under.toString())},\"total\":${s.total}," +
-            "\"generated\":${s.generated},\"failed\":${s.failed},\"stop\":\"${s.stop.name.lowercase()}\"}"
-    }
-
-    private fun jsonArray(entries: List<Entry>) = entries.joinToString(",", "[", "]") { entryJson(it) }
-
-    private fun entryJson(e: Entry): String = buildString {
+    private fun entryJson(e: Entry, m: ImageMeta?): String = buildString {
         append("{\"path\":").append(jsonString(e.path.toString()))
         append(",\"name\":").append(jsonString(e.name))
         append(",\"type\":").append(if (e.isDirectory) "\"dir\"" else "\"file\"")
@@ -114,6 +159,12 @@ object Api {
         // Storage reports 0 when the modification time is unknown.
         val modified = if (e.lastModified == 0L) "null" else jsonString(Instant.ofEpochMilli(e.lastModified).truncatedTo(ChronoUnit.SECONDS).toString())
         append(",\"modified\":").append(modified)
+        if (hasImageMeta(e)) {
+            val image = m ?: ImageMeta.EMPTY
+            append(",\"taken\":").append(image.takenText()?.let(::jsonString) ?: "null")
+            append(",\"width\":").append(image.width ?: "null")
+            append(",\"height\":").append(image.height ?: "null")
+        }
         if (!e.isDirectory) {
             append(",\"mime\":").append(jsonString(Mime.of(e.name)))
             append(",\"raw\":").append(jsonString("/raw?path=" + Http.encode(e.path.toString())))
@@ -121,22 +172,36 @@ object Api {
         append('}')
     }
 
-    private fun jsonString(s: String): String = buildString(s.length + 2) {
-        append('"')
-        for (c in s) when {
-            c == '"' -> append("\\\"")
-            c == '\\' -> append("\\\\")
-            c < ' ' -> append("\\u%04x".format(c.code))
-            else -> append(c)
-        }
-        append('"')
+}
+
+private fun errorResponse(e: ApiError) =
+    Response.json(e.code.status, "{\"error\":${jsonString(e.code.name.lowercase())},\"message\":${jsonString(e.message)}}")
+
+private fun warmJson(s: WarmState): String = when (s) {
+    WarmState.Idle -> "{\"state\":\"idle\"}"
+    is WarmState.Running -> "{\"state\":\"running\",\"under\":${jsonString(s.under.toString())},\"total\":${s.total}," +
+        "\"done\":${s.done},\"generated\":${s.generated},\"failed\":${s.failed}}"
+    is WarmState.Finished -> "{\"state\":\"finished\",\"under\":${jsonString(s.under.toString())},\"total\":${s.total}," +
+        "\"generated\":${s.generated},\"failed\":${s.failed},\"stop\":\"${s.stop.name.lowercase()}\"}"
+}
+
+private fun jsonString(s: String): String = buildString(s.length + 2) {
+    append('"')
+    for (c in s) when {
+        c == '"' -> append("\\\"")
+        c == '\\' -> append("\\\\")
+        c < ' ' -> append("\\u%04x".format(c.code))
+        else -> append(c)
     }
+    append('"')
 }
 
 class ApiError(val code: Code, override val message: String) : Exception(message) {
     /** Sent as `error`, lower-cased. */
     enum class Code(val status: Int) { FORBIDDEN_PATH(403), NOT_FOUND(404), NOT_A_DIRECTORY(400), BAD_REQUEST(400), METHOD_NOT_ALLOWED(405) }
 }
+
+enum class TimeBasis { MODIFIED, TAKEN }
 
 class SearchPage(val results: List<Entry>, val nextCursor: Int?, val scanned: Int, val truncated: Boolean)
 
@@ -149,6 +214,8 @@ data class SearchQuery(
     val isDirectory: Boolean? = null,
     /** Lower-case, without the dot. Files only. */
     val extensions: Set<String> = emptySet(),
+    /** Which time [after] and [before] test. */
+    val time: TimeBasis = TimeBasis.MODIFIED,
     /** Epoch millis, inclusive. */
     val after: Long? = null,
     /** Epoch millis, exclusive. */
@@ -161,22 +228,37 @@ data class SearchQuery(
     /** Matches to skip, from the cursor. */
     val offset: Int = 0,
 ) {
-    fun matches(e: Entry): Boolean {
+    /** Whether [e]'s time filter depends on its EXIF, which [matches] then needs. */
+    fun needsMeta(e: Entry): Boolean =
+        time == TimeBasis.TAKEN && (after != null || before != null) && Api.hasImageMeta(e)
+
+    /** Every filter except [after] and [before]: the ones that need no file content. */
+    fun matchesIgnoringTime(e: Entry): Boolean {
         if (isDirectory != null && e.isDirectory != isDirectory) return false
         if (e.isDirectory && (extensions.isNotEmpty() || minSize != null || maxSize != null)) return false
-        if ((after != null || before != null) && e.lastModified == 0L) return false
         return terms.all { e.name.contains(it, ignoreCase = true) } &&
             (extensions.isEmpty() || Mime.extension(e.name) in extensions) &&
-            (after == null || e.lastModified >= after) &&
-            (before == null || e.lastModified < before) &&
             (minSize == null || e.size >= minSize) &&
             (maxSize == null || e.size <= maxSize)
+    }
+
+    /**
+     * With [TimeBasis.TAKEN], an image's time is its EXIF capture time ([meta], an offset-less
+     * one read in [zone]); everything else, and images without one, fall back to the mtime.
+     */
+    fun matches(e: Entry, meta: ImageMeta? = null, zone: ZoneId = ZoneOffset.UTC): Boolean {
+        if (!matchesIgnoringTime(e)) return false
+        if (after == null && before == null) return true
+        val t = (if (time == TimeBasis.TAKEN) meta?.takenMillis(zone) else null)
+            ?: e.lastModified.takeIf { it != 0L } // Storage reports 0 when it does not know.
+            ?: return false
+        return (after == null || t >= after) && (before == null || t < before)
     }
 
     companion object {
         const val DEFAULT_LIMIT = 100
         const val MAX_LIMIT = 1000
-        val PARAMS = listOf("q", "under", "type", "ext", "after", "before", "min_size", "max_size", "limit", "cursor")
+        val PARAMS = listOf("q", "under", "type", "ext", "time", "after", "before", "min_size", "max_size", "limit", "cursor")
 
         private val WHITESPACE = Regex("\\s+")
 
@@ -203,6 +285,11 @@ data class SearchQuery(
                 extensions = value("ext")?.split(',')
                     ?.map { it.trim().removePrefix(".").lowercase() }
                     ?.filter { it.isNotEmpty() }?.toSet().orEmpty(),
+                time = when (value("time")) {
+                    null, "modified" -> TimeBasis.MODIFIED
+                    "taken" -> TimeBasis.TAKEN
+                    else -> bad("time", "must be taken or modified")
+                },
                 after = time("after"),
                 before = time("before"),
                 minSize = bytes("min_size"),
@@ -251,12 +338,17 @@ In the examples, BASE is the address you fetched this file from, such as http://
 
 Both JSON endpoints describe each file or folder with this object:
 
-    {"path":"DCIM/Camera/IMG_1.jpg","name":"IMG_1.jpg","type":"file","size":123,"modified":"2026-12-01T08:30:00Z","mime":"image/jpeg","raw":"/raw?path=DCIM%2FCamera%2FIMG_1.jpg"}
+    {"path":"DCIM/Camera/IMG_1.jpg","name":"IMG_1.jpg","type":"file","size":123,"modified":"2026-12-01T08:30:00Z","taken":"2024-03-05T14:22:10+08:00","width":3000,"height":4000,"mime":"image/jpeg","raw":"/raw?path=DCIM%2FCamera%2FIMG_1.jpg"}
 
 - `type` is `file` or `dir`. Folders have no `size`, `mime`, or `raw`.
 - `size` is in bytes.
-- `modified` is UTC with second precision, or null when the phone does not report it.
+- `modified` is the file's modification time, UTC with second precision, or null when the phone does not report it. Copying, restoring, or saving a photo from a chat app changes it, so it is often not when the photo was taken.
 - `raw` is the download URL without BASE.
+
+Images (jpg, jpeg, png, gif, webp, bmp, heic, heif, avif, dng) also have these three fields. Other files and folders do not have them. Each one is null when the file does not record it; photos saved from WeChat and other chat apps usually have no `taken`.
+
+- `taken` is when the photo was taken, from EXIF DateTimeOriginal, with second precision. When the camera also recorded OffsetTimeOriginal, the offset follows: `2024-03-05T14:22:10+08:00`. Without it, `taken` has no offset, `2024-03-05T14:22:10`, and is the camera's local wall-clock time. The server then treats it as the phone's current time zone, which /api/search reports as `time_zone`.
+- `width` and `height` are in pixels as the photo is displayed: already swapped for photos stored rotated (EXIF orientation 5 to 8, or a HEIF rotation). For DNG they are the developed image's size.
 
 ## GET /api/list?path=FOLDER
 
@@ -274,19 +366,24 @@ Searches the tree below `under` and returns matching entries. All parameters are
 | `under` | Folder to search in. Default: the shared folder. The folder itself is never a result. |
 | `type` | `file` or `dir`. Default: both. |
 | `ext` | Comma-separated extensions, ignoring case: `jpg,heic`. Files only. |
-| `after` | Modified at or after this time: `2026-12-01` (midnight UTC) or `2026-12-01T08:30:00Z`. |
-| `before` | Modified before this time. Same formats as `after`. |
+| `time` | Which time `after` and `before` test: `modified` (default) or `taken`. See below. |
+| `after` | At or after this time: `2026-12-01` (midnight UTC) or `2026-12-01T08:30:00Z`, `2026-12-01T00:00:00%2B08:00`. |
+| `before` | Before this time. Same formats as `after`. |
 | `min_size` | Smallest size in bytes. Files only. |
 | `max_size` | Largest size in bytes. Files only. |
 | `limit` | Results per page, 1 to 1000. Default: 100. |
 | `cursor` | The `next_cursor` value from the previous page. |
 
-When you send a "files only" parameter, folders never match. Entries with an unknown `modified` never match `after` or `before`.
+When you send a "files only" parameter, folders never match.
 
-    {"results":[ENTRY, ...],"next_cursor":"100","scanned":5234,"truncated":false}
+With `time=modified`, `after` and `before` test `modified`. With `time=taken`, they test an image's `taken` time, and fall back to `modified` for images without one and for everything else. In a result, a null or missing `taken` means the match used `modified`. An entry with neither time never matches `after` or `before`. To find photos by date, send `time=taken`, `ext=jpg,jpeg,heic,dng` (or the image types you want), and bounds with the offset of the place the photos were taken, such as `after=2024-03-05T00:00:00%2B08:00`.
+
+    {"results":[ENTRY, ...],"next_cursor":"100","scanned":5234,"truncated":false,"time_zone":"Asia/Shanghai"}
 
 - Results come in a fixed order. Within each folder, entries follow the /api/list order, and a folder's contents come right after the folder.
 - `next_cursor` is null on the last page. For the next page, repeat the request with `cursor` set to it and every other parameter unchanged.
+- A page can have fewer than `limit` results, even none, while `next_cursor` is not null. This happens with `time=taken` the first time the server reads a folder's photos: after about 10 seconds of reading it returns what it has. Keep following `next_cursor` until it is null. The server remembers what it read, so later searches over the same photos are fast.
+- `time_zone` is the phone's time zone, used for `taken` times without an offset.
 - `scanned` is the number of entries the server looked at.
 - One request looks at 200000 entries at most. If it stops at that limit, `truncated` is true, `next_cursor` is null, and matches may be missing. Narrow `under` or add filters, then search again.
 - Folders the phone cannot read are skipped.
@@ -344,6 +441,16 @@ Every /api error is JSON with a fixed `error` code. Errors from /raw and /thumb 
 
     # JPEG and HEIC photos changed since 2026-12-01, 50 per page.
     curl -s "${'$'}BASE/api/search?under=DCIM&ext=jpg,heic&after=2026-12-01&limit=50"
+
+    # Photos taken in 2024, Beijing time, every page.
+    q="under=DCIM&ext=jpg,jpeg,heic,dng&time=taken&after=2024-01-01T00:00:00%2B08:00&before=2025-01-01T00:00:00%2B08:00&limit=1000"
+    cursor=""
+    while :; do
+      page=${'$'}(curl -s "${'$'}BASE/api/search?${'$'}q${'$'}{cursor:+&cursor=${'$'}cursor}")
+      echo "${'$'}page" | jq -c '.results[] | {path, taken, width, height}'
+      cursor=${'$'}(echo "${'$'}page" | jq -r '.next_cursor // empty')
+      [ -z "${'$'}cursor" ] && break
+    done
 
     # Make the thumbnails for DCIM ahead of time, then check on the job.
     curl -s -X POST "${'$'}BASE/api/thumbs/warm?under=DCIM"
