@@ -650,9 +650,13 @@ class ServerIntegrationTest {
     }
 }
 
-/** Strict JSON reader for the tests, so every API assertion also proves the body parses. */
+/** Strict JSON reader for the tests, so every API assertion also proves the body parses. Integers read as Long, other numbers as Double. */
 internal class JsonReader(private val s: String) {
     private var i = 0
+
+    private companion object {
+        val NUMBER = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
+    }
 
     fun read(): Any? = value().also {
         skipSpace()
@@ -684,12 +688,14 @@ internal class JsonReader(private val s: String) {
             '"' -> string()
             else -> {
                 val start = i
-                while (i < s.length && (s[i].isLetterOrDigit() || s[i] == '-')) i++
+                while (i < s.length && (s[i].isLetterOrDigit() || s[i] in "-+.")) i++
                 when (val word = s.substring(start, i)) {
                     "true" -> true
                     "false" -> false
                     "null" -> null
-                    else -> word.toLongOrNull() ?: error("bad value '$word' at $start: $s")
+                    else -> word.toLongOrNull()
+                        ?: word.takeIf { NUMBER.matches(it) }?.toDouble()
+                        ?: error("bad value '$word' at $start: $s")
                 }
             }
         }

@@ -2,7 +2,10 @@ package com.lanfs.server
 
 import com.lanfs.meta.MetaCache
 import com.lanfs.meta.TestMedia
+import com.lanfs.meta.TestMedia.Track
 import com.lanfs.meta.TestMedia.exifTags
+import com.lanfs.meta.TestMedia.movie
+import com.lanfs.meta.TestMedia.since1904
 import com.lanfs.storage.FileStorage
 import com.lanfs.storage.RelPath
 import com.lanfs.storage.Storage
@@ -24,8 +27,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicInteger
 
-/** `taken`, `width`, `height` and `time=taken` over a folder of real-format photos. */
-class PhotoApiTest {
+/** `taken`, `width`, `height`, `duration`, `thumb` and `time=taken` over folders of real-format photos and videos. */
+class MediaApiTest {
     @get:Rule val tmp = TemporaryFolder()
 
     /** Counts every time file content is opened, so tests can prove the cache was used. */
@@ -49,8 +52,9 @@ class PhotoApiTest {
         server = LanServer(storage, cacheDir, ThumbnailGenerator { _, _, _ -> null }, port = 0, zone = { zone }).also { it.start() }
     }
 
-    private fun write(name: String, bytes: ByteArray, modified: String) {
-        val f = File(root, "Photos/$name")
+    private fun write(name: String, bytes: ByteArray, modified: String, folder: String = "Photos") {
+        val f = File(root, "$folder/$name")
+        f.parentFile!!.mkdirs()
         f.writeBytes(bytes)
         assertTrue(f.setLastModified(Instant.parse(modified).toEpochMilli()))
     }
@@ -79,13 +83,14 @@ class PhotoApiTest {
     }
 
     private fun results(query: String) = (json("/api/search?$query")["results"] as List<*>).map { it as Map<*, *> }
+    private fun list(folder: String) = (json("/api/list?path=$folder")["entries"] as List<*>).map { it as Map<*, *> }.associateBy { it["name"] as String }
     private fun names(query: String) = results(query).map { it["name"] }
 
     /** May 1 2023, Beijing time. */
     private val may1 = "under=Photos&after=2023-05-01T00:00:00%2B08:00&before=2023-05-02T00:00:00%2B08:00"
 
     @Test fun listAddsTakenAndDisplaySizeToImagesOnly() {
-        val entries = (json("/api/list?path=Photos")["entries"] as List<*>).map { it as Map<*, *> }.associateBy { it["name"] as String }
+        val entries = list("Photos")
         fun check(name: String, taken: String?, width: Long?, height: Long?) {
             val e = entries.getValue(name)
             assertTrue(name, e.containsKey("taken") && e.containsKey("width") && e.containsKey("height"))
@@ -97,8 +102,10 @@ class PhotoApiTest {
         check("raw.dng", "2023-05-01T08:00:00", 4000, 3000)
         check("rot.jpg", "2024-01-01T00:00:00", 300, 400)
         check("wechat.jpg", null, 40, 30)
+        assertEquals("/thumb?path=Photos%2Fc.heic", entries.getValue("c.heic")["thumb"])
+        assertFalse("only videos have a duration", entries.getValue("a.jpg").containsKey("duration"))
         val notes = entries.getValue("notes.txt")
-        assertFalse(notes.containsKey("taken") || notes.containsKey("width") || notes.containsKey("height"))
+        assertFalse(listOf("taken", "width", "height", "duration", "thumb").any { notes.containsKey(it) })
         val dirs = (json("/api/list")["entries"] as List<*>).map { it as Map<*, *> }
         assertFalse(dirs.single().containsKey("taken"))
     }
@@ -179,5 +186,53 @@ class PhotoApiTest {
         }
         // They still match a taken search by their mtime.
         assertTrue(names("$may1&time=taken").containsAll(listOf("empty.jpg", "fake.heic")))
+    }
+
+    // ---- videos ----
+
+    /** In natural order: a WebM, a phone recording, and a screen capture with no creation time. */
+    private fun writeVideos() {
+        write("clip.webm", byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()) + ByteArray(100), "2025-01-01T00:00:00Z", "Videos")
+        // Recorded in portrait at 17:00 May 1 Beijing time, its moov after the media data; copied here in 2025.
+        val recording = movie(
+            listOf(Track("soun"), Track("vide", 1920, 1080, degrees = 90)),
+            since1904("2023-05-01T09:00:00Z"), timescale = 600, duration = 7407, mdatSize = 200_000,
+        )
+        write("portrait.mp4", recording.toByteArray(), "2025-01-01T00:00:00Z", "Videos")
+        val screen = movie(listOf(Track("vide", 1280, 720)), created = 0, duration = 0, faststart = true, brand = "qt  ")
+        write("screen.mov", screen.toByteArray(), "2023-05-01T12:00:00Z", "Videos") // 20:00 May 1 Beijing time
+    }
+
+    @Test fun videosHaveTheirTimeSizeLengthAndThumbnail() {
+        writeVideos()
+        val entries = list("Videos")
+        fun check(name: String, taken: String?, width: Long?, height: Long?, duration: Double?, mime: String) {
+            val fields = listOf("taken", "width", "height", "duration", "mime", "thumb")
+            val e = entries.getValue(name)
+            assertTrue(name, fields.all { e.containsKey(it) })
+            assertEquals(name, listOf(taken, width, height, duration, mime, "/thumb?path=Videos%2F$name"), fields.map { e[it] })
+        }
+        check("portrait.mp4", "2023-05-01T09:00:00Z", 1080, 1920, 12.345, "video/mp4")
+        check("screen.mov", null, 1280, 720, null, "video/quicktime")
+        check("clip.webm", null, null, null, null, "video/webm")
+    }
+
+    @Test fun takenSearchFindsVideosByTheirCreationTime() {
+        writeVideos()
+        val may1Videos = may1.replace("under=Photos", "under=Videos")
+        // By mtime, only the screen capture is from May 1.
+        assertEquals(listOf("screen.mov"), names(may1Videos))
+        // By capture time the recording matches too; the screen capture has none and keeps its mtime.
+        assertEquals(listOf("portrait.mp4", "screen.mov"), names("$may1Videos&time=taken"))
+        assertEquals(listOf("2023-05-01T09:00:00Z", null), results("$may1Videos&time=taken").map { it["taken"] })
+    }
+
+    @Test fun videoMetadataSurvivesARestart() {
+        writeVideos()
+        val before = json("/api/list?path=Videos")
+        assertTrue(storage.opens.get() > 0)
+        start()
+        assertEquals(before, json("/api/list?path=Videos"))
+        assertEquals(0, storage.opens.get())
     }
 }

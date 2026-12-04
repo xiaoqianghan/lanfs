@@ -7,6 +7,7 @@ import com.lanfs.server.ApiError.Code
 import com.lanfs.storage.Entry
 import com.lanfs.storage.RelPath
 import com.lanfs.storage.Storage
+import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -19,8 +20,8 @@ import java.time.temporal.ChronoUnit
  * JSON endpoints for scripts and AI agents. [LLMS_TXT], served at `/llms.txt`, is their documentation.
  *
  * [zone] is the phone's time zone, used for EXIF times recorded without an offset.
- * [metaTimeBudgetMs] bounds how long one search spends reading EXIF before it returns a short
- * page with a cursor to continue; the work is cached, so the next page starts where it stopped.
+ * [metaTimeBudgetMs] bounds how long one search spends reading file headers before it returns a
+ * short page with a cursor to continue; the work is cached, so the next page starts where it stopped.
  */
 class Api(
     private val storage: Storage,
@@ -58,10 +59,10 @@ class Api(
     /**
      * Visits entries below [SearchQuery.under] depth first, each folder's children in
      * /api/list order, so a cursor (a count of matches) points at the same place on every call.
-     * Stops after [budget] visited entries, or once reading EXIF has used up [metaTimeBudgetMs].
+     * Stops after [budget] visited entries, or once reading headers has used up [metaTimeBudgetMs].
      *
-     * EXIF is read only for images a `time=taken` bound has to test, and only after every
-     * cheaper filter passed: the next [lookahead] such files at a time, in parallel.
+     * Headers are read only for images and videos a `time=taken` bound has to test, and only after
+     * every cheaper filter passed: the next [lookahead] such files at a time, in parallel.
      */
     fun walk(q: SearchQuery, budget: Int = SCAN_BUDGET): SearchPage {
         val zone = zone()
@@ -104,9 +105,9 @@ class Api(
         return SearchPage(results, nextCursor = null, scanned, truncated = false)
     }
 
-    /** Reads (or recalls) metadata for the images among [entries] and persists anything new. */
+    /** Reads (or recalls) metadata for the images and videos among [entries] and persists anything new. */
     private fun metaFor(entries: List<Entry>): Map<Entry, MediaMeta> =
-        meta.getAll(entries.filter { MediaKind.of(it) == MediaKind.IMAGE }).also { meta.save() }
+        meta.getAll(entries.filter { MediaKind.of(it) != null }).also { meta.save() }
 
     private fun requireDirectory(path: RelPath) {
         val entry = storage.stat(path) ?: throw ApiError(Code.NOT_FOUND, "not found: $path")
@@ -156,16 +157,20 @@ class Api(
         // Storage reports 0 when the modification time is unknown.
         val modified = if (e.lastModified == 0L) "null" else jsonString(Instant.ofEpochMilli(e.lastModified).truncatedTo(ChronoUnit.SECONDS).toString())
         append(",\"modified\":").append(modified)
-        if (MediaKind.of(e) == MediaKind.IMAGE) {
-            val image = m ?: MediaMeta.EMPTY
-            append(",\"taken\":").append(image.takenText()?.let(::jsonString) ?: "null")
-            append(",\"width\":").append(image.width ?: "null")
-            append(",\"height\":").append(image.height ?: "null")
+        val kind = MediaKind.of(e)
+        if (kind != null) {
+            val media = m ?: MediaMeta.EMPTY
+            append(",\"taken\":").append(media.takenText()?.let(::jsonString) ?: "null")
+            append(",\"width\":").append(media.width ?: "null")
+            append(",\"height\":").append(media.height ?: "null")
+            // Seconds with millisecond precision: 12.345.
+            if (kind == MediaKind.VIDEO) append(",\"duration\":").append(media.durationMs?.let { BigDecimal.valueOf(it, 3).toPlainString() } ?: "null")
         }
         if (!e.isDirectory) {
             append(",\"mime\":").append(jsonString(Mime.of(e.name)))
             append(",\"raw\":").append(jsonString("/raw?path=" + Http.encode(e.path.toString())))
         }
+        if (kind != null) append(",\"thumb\":").append(jsonString("/thumb?path=" + Http.encode(e.path.toString())))
         append('}')
     }
 
@@ -225,9 +230,9 @@ data class SearchQuery(
     /** Matches to skip, from the cursor. */
     val offset: Int = 0,
 ) {
-    /** Whether [e]'s time filter depends on its EXIF, which [matches] then needs. */
+    /** Whether [e]'s time filter depends on its capture time, which [matches] then needs. */
     fun needsMeta(e: Entry): Boolean =
-        time == TimeBasis.TAKEN && (after != null || before != null) && MediaKind.of(e) == MediaKind.IMAGE
+        time == TimeBasis.TAKEN && (after != null || before != null) && MediaKind.of(e) != null
 
     /** Every filter except [after] and [before]: the ones that need no file content. */
     fun matchesIgnoringTime(e: Entry): Boolean {
@@ -240,8 +245,8 @@ data class SearchQuery(
     }
 
     /**
-     * With [TimeBasis.TAKEN], an image's time is its EXIF capture time ([meta], an offset-less
-     * one read in [zone]); everything else, and images without one, fall back to the mtime.
+     * With [TimeBasis.TAKEN], an image's or video's time is its capture time ([meta], an offset-less
+     * one read in [zone]); everything else, and media without one, fall back to the mtime.
      */
     fun matches(e: Entry, meta: MediaMeta? = null, zone: ZoneId = ZoneOffset.UTC): Boolean {
         if (!matchesIgnoringTime(e)) return false
@@ -335,17 +340,21 @@ In the examples, BASE is the address you fetched this file from, such as http://
 
 Both JSON endpoints describe each file or folder with this object:
 
-    {"path":"DCIM/Camera/IMG_1.jpg","name":"IMG_1.jpg","type":"file","size":123,"modified":"2026-12-01T08:30:00Z","taken":"2024-03-05T14:22:10+08:00","width":3000,"height":4000,"mime":"image/jpeg","raw":"/raw?path=DCIM%2FCamera%2FIMG_1.jpg"}
+    {"path":"DCIM/Camera/IMG_1.jpg","name":"IMG_1.jpg","type":"file","size":123,"modified":"2026-12-01T08:30:00Z","taken":"2024-03-05T14:22:10+08:00","width":3000,"height":4000,"mime":"image/jpeg","raw":"/raw?path=DCIM%2FCamera%2FIMG_1.jpg","thumb":"/thumb?path=DCIM%2FCamera%2FIMG_1.jpg"}
+    {"path":"DCIM/Camera/VID_1.mp4","name":"VID_1.mp4","type":"file","size":45678901,"modified":"2026-12-01T08:31:00Z","taken":"2026-12-01T08:30:48Z","width":1080,"height":1920,"duration":12.345,"mime":"video/mp4","raw":"/raw?path=DCIM%2FCamera%2FVID_1.mp4","thumb":"/thumb?path=DCIM%2FCamera%2FVID_1.mp4"}
 
 - `type` is `file` or `dir`. Folders have no `size`, `mime`, or `raw`.
 - `size` is in bytes.
 - `modified` is the file's modification time, UTC with second precision, or null when the phone does not report it. Copying, restoring, or saving a photo from a chat app changes it, so it is often not when the photo was taken.
 - `raw` is the download URL without BASE.
 
-Images (jpg, jpeg, png, gif, webp, bmp, heic, heif, avif, dng) also have these three fields. Other files and folders do not have them. Each one is null when the file does not record it; photos saved from WeChat and other chat apps usually have no `taken`.
+Images (${MediaKind.IMAGE.extensions.joinToString(", ")}) and videos (${MediaKind.VIDEO.extensions.joinToString(", ")}) also have `taken`, `width`, `height`, and `thumb`. Videos also have `duration`. Other files and folders have none of these fields. `taken`, `width`, `height`, and `duration` are null when the file does not record them; photos saved from WeChat and other chat apps usually have no `taken`.
 
-- `taken` is when the photo was taken, from EXIF DateTimeOriginal, with second precision. When the camera also recorded OffsetTimeOriginal, the offset follows: `2024-03-05T14:22:10+08:00`. Without it, `taken` has no offset, `2024-03-05T14:22:10`, and is the camera's local wall-clock time. The server then treats it as the phone's current time zone, which /api/search reports as `time_zone`.
-- `width` and `height` are in pixels as the photo is displayed: already swapped for photos stored rotated (EXIF orientation 5 to 8, or a HEIF rotation). For DNG they are the developed image's size.
+- `taken` is when the photo or video was taken, with second precision. For a photo it is EXIF DateTimeOriginal. When the camera also recorded OffsetTimeOriginal, the offset follows: `2024-03-05T14:22:10+08:00`. Without it, `taken` has no offset, `2024-03-05T14:22:10`, and is the camera's local wall-clock time. The server then treats it as the phone's current time zone, which /api/search reports as `time_zone`. For a video it is the creation time in the MP4 or MOV header, which is UTC: `2026-12-01T08:30:48Z`.
+- `width` and `height` are in pixels as the photo or video is displayed: already swapped for photos stored rotated (EXIF orientation 5 to 8, or a HEIF rotation) and for portrait videos stored as landscape frames with a rotation. For DNG they are the developed image's size.
+- `duration` is the video's length in seconds, with millisecond precision: `12.345`. It is null for a fragmented MP4, whose header does not record it.
+- WebM and MKV videos always have null `taken`, `width`, `height`, and `duration`: the server does not parse those formats. They still have a thumbnail.
+- `thumb` is the URL of a JPEG thumbnail, 320 px on the longest edge, without BASE. For a video it is a frame near the 1 second mark. It returns 404 if the phone cannot decode the file.
 
 ## GET /api/list?path=FOLDER
 
@@ -373,13 +382,13 @@ Searches the tree below `under` and returns matching entries. All parameters are
 
 When you send a "files only" parameter, folders never match.
 
-With `time=modified`, `after` and `before` test `modified`. With `time=taken`, they test an image's `taken` time, and fall back to `modified` for images without one and for everything else. In a result, a null or missing `taken` means the match used `modified`. An entry with neither time never matches `after` or `before`. To find photos by date, send `time=taken`, `ext=jpg,jpeg,heic,dng` (or the image types you want), and bounds with the offset of the place the photos were taken, such as `after=2024-03-05T00:00:00%2B08:00`.
+With `time=modified`, `after` and `before` test `modified`. With `time=taken`, they test the `taken` time of images and videos, and fall back to `modified` for those without one and for everything else. In a result, a null or missing `taken` means the match used `modified`. An entry with neither time never matches `after` or `before`. To find photos by date, send `time=taken`, `ext=jpg,jpeg,heic,dng` (or the image types you want, plus `mp4,mov` for videos), and bounds with the offset of the place the photos were taken, such as `after=2024-03-05T00:00:00%2B08:00`.
 
     {"results":[ENTRY, ...],"next_cursor":"100","scanned":5234,"truncated":false,"time_zone":"Asia/Shanghai"}
 
 - Results come in a fixed order. Within each folder, entries follow the /api/list order, and a folder's contents come right after the folder.
 - `next_cursor` is null on the last page. For the next page, repeat the request with `cursor` set to it and every other parameter unchanged.
-- A page can have fewer than `limit` results, even none, while `next_cursor` is not null. This happens with `time=taken` the first time the server reads a folder's photos: after about 10 seconds of reading it returns what it has. Keep following `next_cursor` until it is null. The server remembers what it read, so later searches over the same photos are fast.
+- A page can have fewer than `limit` results, even none, while `next_cursor` is not null. This happens with `time=taken` the first time the server reads a folder's photos and videos: after about 10 seconds of reading it returns what it has. Keep following `next_cursor` until it is null. The server remembers what it read, so later searches over the same photos are fast.
 - `time_zone` is the phone's time zone, used for `taken` times without an offset.
 - `scanned` is the number of entries the server looked at.
 - One request looks at 200000 entries at most. If it stops at that limit, `truncated` is true, `next_cursor` is null, and matches may be missing. Narrow `under` or add filters, then search again.
@@ -448,6 +457,9 @@ Every /api error is JSON with a fixed `error` code. Errors from /raw and /thumb 
       cursor=${'$'}(echo "${'$'}page" | jq -r '.next_cursor // empty')
       [ -z "${'$'}cursor" ] && break
     done
+
+    # Videos in DCIM longer than one minute, with their length and size.
+    curl -s "${'$'}BASE/api/search?under=DCIM&ext=mp4,mov&limit=1000" | jq -c '.results[] | select(.duration > 60) | {path, duration, width, height}'
 
     # Make the thumbnails for DCIM ahead of time, then check on the job.
     curl -s -X POST "${'$'}BASE/api/thumbs/warm?under=DCIM"
