@@ -46,7 +46,7 @@ LanfsVerify/big.bin              1 MiB random
 V doctor
 ```
 
-Read-only checks, one `ok`/`FAIL` line each: active run, emulator process is ours, device booted, **installed APK sha256 equals the local `app-debug.apk`** (catches a stale install after you rebuild), port forward present, app UI says running, `/llms.txt` returns 200. Run it first whenever anything looks off. After changing code, rebuild and reinstall with `V adb install -r app/build/outputs/apk/debug/app-debug.apk` (after `mise exec -- ./gradlew assembleDebug`), then tap stop/start (`V tap toggle` twice) so the new code serves, and re-run doctor.
+Read-only checks, one `ok`/`FAIL` line each: active run, emulator process is ours, device booted, **installed APK sha256 equals the local `app-debug.apk`** (catches a stale install after you rebuild), port forward present, app UI says running, `/llms.txt` returns 200. Run it first whenever anything looks off. After changing code, rebuild and reinstall with `V adb install -r app/build/outputs/apk/debug/app-debug.apk` (after `mise exec -- ./gradlew assembleDebug`). The install kills the app and its server, so reopen it with `V adb shell am start -W -n com.lanfs/.app.MainActivity`, tap 启动服务 (`V tap toggle`), and re-run doctor.
 
 ## Drive
 
