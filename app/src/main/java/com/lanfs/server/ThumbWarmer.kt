@@ -20,7 +20,7 @@ sealed interface WarmState {
         fun finish(stop: Stop) = Finished(under, total, generated, failed, stop)
     }
 
-    /** [generated] counts the images that had no thumbnail when the job reached them. */
+    /** [generated] counts the files that had no thumbnail when the job reached them. */
     data class Finished(val under: RelPath, val total: Int, val generated: Int, val failed: Int, val stop: Stop) : WarmState
 
     /** Sent as `stop`, lower-cased. */
@@ -28,10 +28,10 @@ sealed interface WarmState {
 }
 
 /**
- * Makes the grid thumbnails for every image below a folder ahead of time, newest first,
- * one at a time on a background thread. Stops once the grid cache is as full as a trim
+ * Makes the grid thumbnails for every image and video below a folder ahead of time, newest
+ * first, one at a time on a background thread. Stops once the grid cache is as full as a trim
  * leaves it, so it never evicts its own thumbnails. Keeps no progress: a rerun scans
- * again and skips the images that already have a thumbnail.
+ * again and skips the files that already have a thumbnail.
  */
 class ThumbWarmer(private val storage: Storage, private val thumbs: Thumbnails) {
 
@@ -80,10 +80,10 @@ class ThumbWarmer(private val storage: Storage, private val thumbs: Thumbnails) 
         // No time filter, so the walk reads no file content and this cache stays empty.
         val scan = Api(listing, MetaCache(listing, file = null))
             .walk(SearchQuery(under = started.under, isDirectory = false, limit = Int.MAX_VALUE))
-        val images = scan.results.filter { MediaKind.of(it) == MediaKind.IMAGE }.sortedByDescending { it.lastModified }
-        var current = started.copy(total = images.size)
+        val media = scan.results.filter { MediaKind.of(it) != null }.sortedByDescending { it.lastModified }
+        var current = started.copy(total = media.size)
         if (!advance(started, current)) return
-        for (entry in images) {
+        for (entry in media) {
             val next = when {
                 thumbs.has(entry, ThumbSize.Grid) -> current.copy(done = current.done + 1)
                 thumbs.isFull(ThumbSize.Grid) -> {

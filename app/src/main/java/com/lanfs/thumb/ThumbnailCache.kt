@@ -1,5 +1,6 @@
 package com.lanfs.thumb
 
+import com.lanfs.meta.MediaKind
 import com.lanfs.storage.Entry
 import com.lanfs.storage.Storage
 import java.io.File
@@ -9,15 +10,18 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicLong
 
-/** Turns an image into encoded thumbnail bytes (JPEG), or null if it cannot be decoded. */
+/** A file to make a thumbnail of: what it is, its length in bytes, and its content from any byte offset. */
+class MediaSource(val kind: MediaKind, val size: Long, val open: (offset: Long) -> InputStream)
+
+/** Turns an image or video into encoded thumbnail bytes (JPEG), or null if it cannot be decoded. */
 fun interface ThumbnailGenerator {
-    /** [open] may be called more than once (bounds pass, EXIF pass, decode pass). [quality] is JPEG 0–100. */
-    fun generate(open: () -> InputStream, maxEdge: Int, quality: Int): ByteArray?
+    /** [source] may be opened any number of times, at any offset. [quality] is JPEG 0–100. */
+    fun generate(source: MediaSource, maxEdge: Int, quality: Int): ByteArray?
 }
 
 /**
  * Disk cache in front of a [ThumbnailGenerator], for one size. Built by [Thumbnails]. Keys include size and mtime so
- * an edited photo gets a fresh thumbnail. Generation is limited to a few at a
+ * an edited photo or video gets a fresh thumbnail. Generation is limited to a few at a
  * time so a grid of 500 photos doesn't decode 500 bitmaps at once.
  */
 internal class ThumbnailCache(
@@ -46,8 +50,8 @@ internal class ThumbnailCache(
 
     fun has(entry: Entry): Boolean = File(dir, "${key(entry)}.jpg").isFile
 
-    /** Returns the cached thumbnail file for [entry], generating it if needed. */
-    fun get(entry: Entry): File? {
+    /** Returns the cached thumbnail file for [entry], a file of [kind], generating it if needed. */
+    fun get(entry: Entry, kind: MediaKind): File? {
         val key = key(entry)
         val file = File(dir, "$key.jpg")
         if (file.isFile) return file
@@ -59,7 +63,7 @@ internal class ThumbnailCache(
                 permits.acquire()
                 try {
                     val bytes = try {
-                        generator.generate({ storage.open(entry.path) }, maxEdge, quality)
+                        generator.generate(MediaSource(kind, entry.size) { storage.open(entry.path, it) }, maxEdge, quality)
                     } catch (e: Exception) {
                         // Possibly transient (e.g. a SAF provider hiccup): don't remember it.
                         return null

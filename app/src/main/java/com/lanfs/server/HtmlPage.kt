@@ -8,7 +8,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Server-rendered directory page: breadcrumbs, sort/view controls, thumbnail pre-generation, grid or list, image viewer. */
+/** Server-rendered directory page: breadcrumbs, sort/view controls, thumbnail pre-generation, grid or list with image and video thumbnails, image viewer. */
 object HtmlPage {
 
     fun render(rootLabel: String, path: RelPath, entries: List<Entry>, o: BrowseOptions): String {
@@ -40,7 +40,7 @@ object HtmlPage {
         sb.append("<a class=\"").append(if (o.view == "grid") "on" else "").append("\" href=\"").append(browseUrl(path, o.copy(view = "grid"))).append("\">网格</a>")
         sb.append("<a class=\"").append(if (o.view == "list") "on" else "").append("\" href=\"").append(browseUrl(path, o.copy(view = "list"))).append("\">列表</a>")
         sb.append("<span class=\"sep\"></span><button id=\"warm\" data-under=\"").append(esc(path.toString()))
-        sb.append("\" title=\"在手机上为本目录和子目录里的全部图片生成缩略图\">预生成缩略图</button><span id=\"wst\"></span><button id=\"wcancel\" hidden>取消</button>")
+        sb.append("\" title=\"在手机上为本目录和子目录里的全部图片和视频生成缩略图\">预生成缩略图</button><span id=\"wst\"></span><button id=\"wcancel\" hidden>取消</button>")
         sb.append("</div></header><main>")
 
         val dirs = entries.count { it.isDirectory }
@@ -63,19 +63,24 @@ object HtmlPage {
         sb.append("<div class=\"grid\">")
         for (e in entries) {
             val name = esc(e.name)
+            val kind = MediaKind.of(e)
             when {
                 e.isDirectory -> {
                     sb.append("<a class=\"tile\" href=\"").append(browseUrl(e.path, o)).append("\" title=\"").append(name).append("\">")
                     sb.append("<div class=\"thumb icon\">📁</div><div class=\"name\">").append(name).append("</div></a>")
                 }
-                MediaKind.of(e) == MediaKind.IMAGE -> {
+                kind == MediaKind.IMAGE -> {
                     sb.append("<a class=\"tile img\" href=\"").append(rawUrl(e)).append("\" ").append(viewerAttrs(e)).append(" title=\"").append(name).append("\">")
                     sb.append("<div class=\"thumb\"><img loading=\"lazy\" decoding=\"async\" alt=\"\" src=\"").append(thumbUrl(e)).append("\" onerror=\"this.parentNode.classList.add('icon');this.parentNode.textContent='🖼'\"></div>")
                     sb.append("<div class=\"name\">").append(name).append("</div><div class=\"meta\">").append(formatSize(e.size)).append("</div></a>")
                 }
                 else -> {
-                    sb.append("<a class=\"tile\" href=\"").append(rawUrl(e, download = true)).append("\" title=\"下载 ").append(name).append("\">")
-                    sb.append("<div class=\"thumb icon\"><span class=\"ext\">").append(esc(Mime.extension(e.name).uppercase().ifEmpty { "FILE" }.take(5))).append("</span></div>")
+                    // A video shows a frame; if the phone cannot make one, the img goes and the extension shows, as for other files.
+                    val video = kind == MediaKind.VIDEO
+                    sb.append("<a class=\"tile").append(if (video) " vid" else "").append("\" href=\"").append(rawUrl(e, download = true)).append("\" title=\"下载 ").append(name).append("\">")
+                    sb.append("<div class=\"thumb").append(if (video) "" else " icon").append("\">")
+                    if (video) sb.append("<img loading=\"lazy\" decoding=\"async\" alt=\"\" src=\"").append(thumbUrl(e)).append("\" onerror=\"this.parentNode.classList.add('icon');this.remove()\">")
+                    sb.append("<span class=\"ext\">").append(esc(Mime.extension(e.name).uppercase().ifEmpty { "FILE" }.take(5))).append("</span></div>")
                     sb.append("<div class=\"name\">").append(name).append("</div><div class=\"meta\">").append(formatSize(e.size)).append("</div></a>")
                 }
             }
@@ -87,11 +92,16 @@ object HtmlPage {
         sb.append("<table class=\"list\"><thead><tr><th></th><th>名称</th><th>类型</th><th class=\"r\">大小</th><th>修改时间</th><th></th></tr></thead><tbody>")
         for (e in entries) {
             val name = esc(e.name)
+            val kind = MediaKind.of(e)
             sb.append("<tr><td class=\"ic\">")
             when {
                 e.isDirectory -> sb.append("📁</td><td><a href=\"").append(browseUrl(e.path, o)).append("\">").append(name).append("</a></td><td>文件夹</td><td></td>")
-                MediaKind.of(e) == MediaKind.IMAGE -> sb.append("<img loading=\"lazy\" alt=\"\" src=\"").append(thumbUrl(e)).append("\"></td><td><a class=\"img\" href=\"").append(rawUrl(e)).append("\" ").append(viewerAttrs(e)).append(">").append(name).append("</a></td>")
-                else -> sb.append("📄</td><td><a href=\"").append(rawUrl(e)).append("\" target=\"_blank\">").append(name).append("</a></td>")
+                kind == MediaKind.IMAGE -> sb.append("<img loading=\"lazy\" alt=\"\" src=\"").append(thumbUrl(e)).append("\"></td><td><a class=\"img\" href=\"").append(rawUrl(e)).append("\" ").append(viewerAttrs(e)).append(">").append(name).append("</a></td>")
+                else -> {
+                    if (kind == MediaKind.VIDEO) sb.append("<img loading=\"lazy\" alt=\"\" src=\"").append(thumbUrl(e)).append("\" onerror=\"this.parentNode.textContent='📄'\">")
+                    else sb.append("📄")
+                    sb.append("</td><td><a href=\"").append(rawUrl(e)).append("\" target=\"_blank\">").append(name).append("</a></td>")
+                }
             }
             if (!e.isDirectory) {
                 sb.append("<td>").append(esc(Mime.extension(e.name).uppercase())).append("</td><td class=\"r\">").append(formatSize(e.size)).append("</td>")
@@ -167,7 +177,8 @@ main{padding:12px 16px 40px}.summary{color:var(--mut);margin:0 0 12px}.empty{col
 .tile{display:block;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;color:var(--fg)}
 .tile:hover{text-decoration:none;border-color:var(--acc)}
 .thumb{aspect-ratio:1;display:flex;align-items:center;justify-content:center;background:var(--bg);overflow:hidden}
-.thumb img{width:100%;height:100%;object-fit:cover;display:block}.thumb.icon{font-size:48px}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}.thumb.icon{font-size:48px}.thumb:not(.icon) .ext{display:none}
+.vid .thumb{position:relative}.vid .thumb:not(.icon)::after{content:"▶";position:absolute;right:6px;bottom:6px;padding:0 6px;border-radius:4px;background:rgba(0,0,0,.55);color:#fff;font-size:12px}
 .ext{font-size:15px;font-weight:700;color:var(--mut);border:2px solid var(--line);border-radius:6px;padding:8px 10px}
 .name{padding:6px 8px 0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{padding:0 8px 6px;font-size:12px;color:var(--mut)}
 .tile:not(.img) .name{padding-bottom:6px}.tile:not(.img) .meta{margin-top:-6px}
@@ -198,8 +209,8 @@ document.addEventListener('keydown',function(e){if(v.hidden)return;if(e.key==='E
 var END={complete:'已完成',cache_full:'缓存已满',cancelled:'已取消',scan_truncated:'文件过多，只处理了一部分'};
 function show(s){clearTimeout(t);c.hidden=s.state!=='running';if(s.error){st.textContent=s.message;return;}
 var where=s.under===undefined||s.under===b.dataset.under?'':(s.under||'根目录')+'：';
-if(s.state==='running'){seen=true;st.textContent=where+(s.total?'缩略图 '+s.done+' / '+s.total:'正在查找图片…');t=setTimeout(poll,1000);}
-else if(s.state==='finished'&&seen)st.textContent=where+END[s.stop]+'，新生成 '+s.generated+' 张'+(s.failed?'，'+s.failed+' 张无法解码':'');}
+if(s.state==='running'){seen=true;st.textContent=where+(s.total?'缩略图 '+s.done+' / '+s.total:'正在查找图片和视频…');t=setTimeout(poll,1000);}
+else if(s.state==='finished'&&seen)st.textContent=where+END[s.stop]+'，新生成 '+s.generated+' 张'+(s.failed?'，'+s.failed+' 个无法解码':'');}
 function call(url,opt){fetch(url,opt).then(function(r){return r.json();}).then(show).catch(function(){});}
 function poll(){call('/api/thumbs/warm');}
 b.onclick=function(){call('/api/thumbs/warm?under='+encodeURIComponent(b.dataset.under),{method:'POST'});};

@@ -1,5 +1,6 @@
 package com.lanfs.server
 
+import com.lanfs.meta.MediaKind
 import com.lanfs.meta.MetaCache
 import com.lanfs.storage.FileStorage
 import com.lanfs.thumb.ThumbnailGenerator
@@ -23,6 +24,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.time.Instant
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
@@ -38,10 +40,13 @@ class ServerIntegrationTest {
     private val bigBytes = Random(42).nextBytes(5 * 1024 * 1024 + 123)
     /** While set, thumbnail generation waits for it. */
     @Volatile private var hold: CountDownLatch? = null
-    private val generator = ThumbnailGenerator { open, maxEdge, _ ->
+    /** Each source the generator got: its kind, and its last byte, read from that offset. */
+    private val sources = ConcurrentLinkedQueue<Pair<MediaKind, Int>>()
+    private val generator = ThumbnailGenerator { source, maxEdge, _ ->
         hold?.await()
         generated.incrementAndGet()
-        val bytes = open().use { it.readBytes() }
+        sources += source.kind to source.open(source.size - 1).use { it.read() }
+        val bytes = source.open(0).use { it.readBytes() }
         // flaky.jpg throws once, like a SAF provider hiccup.
         if (bytes.firstOrNull() == 7.toByte() && flakyCalls.getAndIncrement() == 0) throw IOException("provider died")
         if (bytes.size < 2) null else "thumb:$maxEdge:${bytes.size}".toByteArray()
@@ -301,6 +306,23 @@ class ServerIntegrationTest {
     @Test fun generatorExceptionsAreNotRemembered() {
         assertEquals(404, get("/thumb?path=DCIM/Camera/flaky.jpg").code)
         assertEquals(200, get("/thumb?path=DCIM/Camera/flaky.jpg").code)
+    }
+
+    @Test fun videosGetThumbnailsToo() {
+        File(root, "Videos").mkdirs()
+        File(root, "Videos/clip.mp4").writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6))
+        File(root, "Videos/notes.txt").writeText("x")
+        warm("Videos")
+        assertEquals(finished("Videos", total = 1, generated = 1, failed = 0, stop = "complete"), awaitWarm())
+        assertEquals(listOf(MediaKind.VIDEO to 6), sources.toList())
+        assertEquals("thumb:320:6", get("/thumb?path=Videos/clip.mp4").text)
+        assertEquals("the warmed thumbnail is served", 1, generated.get())
+
+        // The tile shows the frame and, as for other files, downloads on click.
+        val grid = get("/browse?path=Videos").text
+        assertTrue(Regex("<a class=\"tile vid\" href=\"/raw\\?path=Videos%2Fclip\\.mp4&amp;dl=1\"[^>]*><div class=\"thumb\"><img [^>]*src=\"/thumb\\?path=Videos%2Fclip\\.mp4").containsMatchIn(grid))
+        assertTrue(get("/browse?path=Videos&view=list").text.contains("src=\"/thumb?path=Videos%2Fclip.mp4"))
+        assertFalse("other files get no thumbnail", grid.contains("/thumb?path=Videos%2Fnotes.txt"))
     }
 
     @Test fun thumbnailCacheStaysWithinItsBudget() {

@@ -36,10 +36,10 @@ class Thumbnails(
         ThumbnailCache(storage, File(cacheDir, it.dirName), generator, it.maxEdge, it.quality, it.concurrency, budget)
     }
 
-    /** JPEG file for [entry] at [size]; null for directories, non-images and undecodable files. */
+    /** JPEG file for [entry] at [size]; null for folders, files that are neither images nor videos, and undecodable files. */
     fun get(entry: Entry, size: ThumbSize): File? {
-        if (MediaKind.of(entry) != MediaKind.IMAGE) return null
-        return caches.getValue(size).get(entry)
+        val kind = MediaKind.of(entry) ?: return null
+        return caches.getValue(size).get(entry, kind)
     }
 
     /** Whether [entry] has a cached thumbnail at [size], without making one. */

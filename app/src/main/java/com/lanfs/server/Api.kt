@@ -391,11 +391,11 @@ Returns the file bytes with a matching `Content-Type`. Supports one `Range: byte
 
 ## GET /thumb?path=FILE
 
-Returns a JPEG thumbnail of an image, 320 px on the longest edge. Add `&size=l` for a 2048 px preview, which also works for HEIC and DNG. Returns 404 for files without a thumbnail.
+Returns a JPEG thumbnail of an image or video, 320 px on the longest edge. For a video it is a frame near the 1 second mark, or 10% in for clips shorter than 10 seconds. Add `&size=l` for a 2048 px preview, which also works for HEIC and DNG. Returns 404 for files without a thumbnail: folders, other files, and files the phone cannot decode.
 
 ## POST /api/thumbs/warm?under=FOLDER
 
-Makes the 320 px /thumb thumbnails for every image below `under` ahead of time, so a person who opens those folders sees them at once. Default `under`: the shared folder. The phone works in the background, newest images first, and the request returns 202 with the job state right away. Starting the folder that is already running changes nothing. Starting another folder cancels the running job.
+Makes the 320 px /thumb thumbnails for every image and video below `under` ahead of time, so a person who opens those folders sees them at once. Default `under`: the shared folder. The phone works in the background, newest files first, and the request returns 202 with the job state right away. Starting the folder that is already running changes nothing. Starting another folder cancels the running job.
 
 ## GET /api/thumbs/warm
 
@@ -405,10 +405,10 @@ Returns the job state:
     {"state":"running","under":"DCIM","total":5678,"done":1234,"generated":1200,"failed":2}
     {"state":"finished","under":"DCIM","total":5678,"generated":5600,"failed":3,"stop":"complete"}
 
-- `total` is the number of images found. It is 0 while the phone is still scanning the folder.
-- `done` counts the images handled so far.
-- `generated` counts the thumbnails this job made. Images that already had one are not counted, so a repeated job reports few or none.
-- `failed` counts images the phone could not decode.
+- `total` is the number of images and videos found. It is 0 while the phone is still scanning the folder.
+- `done` counts the files handled so far.
+- `generated` counts the thumbnails this job made. Files that already had one are not counted, so a repeated job reports few or none.
+- `failed` counts files the phone could not decode.
 - `stop` says why the job ended: `complete`; `cache_full` when the thumbnail cache had no more room, after the newest images got theirs; `cancelled`; or `scan_truncated` when the folder holds more than 200000 entries and only the scanned ones got thumbnails.
 
 ## POST /api/thumbs/cancel
