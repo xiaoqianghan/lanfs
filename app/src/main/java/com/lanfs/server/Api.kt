@@ -1,6 +1,6 @@
 package com.lanfs.server
 
-import com.lanfs.meta.ImageMeta
+import com.lanfs.meta.MediaMeta
 import com.lanfs.meta.MediaKind
 import com.lanfs.meta.MetaCache
 import com.lanfs.server.ApiError.Code
@@ -79,7 +79,7 @@ class Api(
         while (pending.isNotEmpty()) {
             if (scanned == budget) return SearchPage(results, nextCursor = null, scanned, truncated = true)
             val entry = pending.first()
-            var info: ImageMeta? = null
+            var info: MediaMeta? = null
             if (q.needsMeta(entry) && q.matchesIgnoringTime(entry)) {
                 info = meta.cached(entry)
                 if (info == null) {
@@ -105,7 +105,7 @@ class Api(
     }
 
     /** Reads (or recalls) metadata for the images among [entries] and persists anything new. */
-    private fun metaFor(entries: List<Entry>): Map<Entry, ImageMeta> =
+    private fun metaFor(entries: List<Entry>): Map<Entry, MediaMeta> =
         meta.getAll(entries.filter { MediaKind.of(it) == MediaKind.IMAGE }).also { meta.save() }
 
     private fun requireDirectory(path: RelPath) {
@@ -145,10 +145,10 @@ class Api(
             errorResponse(e)
         }
 
-    private fun jsonArray(entries: List<Entry>, meta: Map<Entry, ImageMeta>) =
+    private fun jsonArray(entries: List<Entry>, meta: Map<Entry, MediaMeta>) =
         entries.joinToString(",", "[", "]") { entryJson(it, meta[it]) }
 
-    private fun entryJson(e: Entry, m: ImageMeta?): String = buildString {
+    private fun entryJson(e: Entry, m: MediaMeta?): String = buildString {
         append("{\"path\":").append(jsonString(e.path.toString()))
         append(",\"name\":").append(jsonString(e.name))
         append(",\"type\":").append(if (e.isDirectory) "\"dir\"" else "\"file\"")
@@ -157,7 +157,7 @@ class Api(
         val modified = if (e.lastModified == 0L) "null" else jsonString(Instant.ofEpochMilli(e.lastModified).truncatedTo(ChronoUnit.SECONDS).toString())
         append(",\"modified\":").append(modified)
         if (MediaKind.of(e) == MediaKind.IMAGE) {
-            val image = m ?: ImageMeta.EMPTY
+            val image = m ?: MediaMeta.EMPTY
             append(",\"taken\":").append(image.takenText()?.let(::jsonString) ?: "null")
             append(",\"width\":").append(image.width ?: "null")
             append(",\"height\":").append(image.height ?: "null")
@@ -243,7 +243,7 @@ data class SearchQuery(
      * With [TimeBasis.TAKEN], an image's time is its EXIF capture time ([meta], an offset-less
      * one read in [zone]); everything else, and images without one, fall back to the mtime.
      */
-    fun matches(e: Entry, meta: ImageMeta? = null, zone: ZoneId = ZoneOffset.UTC): Boolean {
+    fun matches(e: Entry, meta: MediaMeta? = null, zone: ZoneId = ZoneOffset.UTC): Boolean {
         if (!matchesIgnoringTime(e)) return false
         if (after == null && before == null) return true
         val t = (if (time == TimeBasis.TAKEN) meta?.takenMillis(zone) else null)

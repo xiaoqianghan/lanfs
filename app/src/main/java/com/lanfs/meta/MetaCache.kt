@@ -15,11 +15,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * [ImageMeta] per file, cached in memory and in [file] so a second search reads no file
+ * [MediaMeta] per file, cached in memory and in [file] so a second search reads no file
  * content. Like the thumbnail cache, a record is keyed by path and only reused while the
- * file's size and mtime still match, so an edited or replaced photo is read again.
+ * file's size and mtime still match, so an edited or replaced photo or video is read again.
  *
- * Records are 44 bytes on disk and ~100 in memory (primitives only; [ImageMeta] is built on read). Up to [capacity] are kept, least
+ * Records are 52 bytes on disk and ~110 in memory (primitives only; [MediaMeta] is built on read). Up to [capacity] are kept, least
  * recently used dropped first; the default covers one full search ([com.lanfs.server.Api.SCAN_BUDGET]),
  * because a smaller LRU would evict a large tree's first files before the next search reached them.
  */
@@ -32,26 +32,30 @@ class MetaCache(
     private class Record(
         val size: Long,
         val modified: Long,
-        /** [ImageMeta.taken], wall-clock, as if it were UTC, in epoch seconds, or [NONE_LONG]. */
+        /** [MediaMeta.taken], wall-clock, as if it were UTC, in epoch seconds, or [NONE_LONG]. */
         val taken: Long,
-        /** [ImageMeta.takenOffset] in seconds, or [NONE_INT]. */
+        /** [MediaMeta.takenOffset] in seconds, or [NONE_INT]. */
         val offset: Int,
         /** 0 when unknown. */
         val width: Int,
         val height: Int,
+        /** [MediaMeta.durationMs], or 0 when unknown. */
+        val duration: Long,
     ) {
-        constructor(size: Long, modified: Long, m: ImageMeta) : this(
+        constructor(size: Long, modified: Long, m: MediaMeta) : this(
             size, modified,
             m.taken?.toEpochSecond(ZoneOffset.UTC) ?: NONE_LONG,
             m.takenOffset?.totalSeconds ?: NONE_INT,
             m.width ?: 0, m.height ?: 0,
+            m.durationMs ?: 0,
         )
 
-        fun meta() = ImageMeta(
+        fun meta() = MediaMeta(
             taken = if (taken == NONE_LONG) null else LocalDateTime.ofEpochSecond(taken, 0, ZoneOffset.UTC),
             takenOffset = if (offset == NONE_INT) null else ZoneOffset.ofTotalSeconds(offset),
             width = width.takeIf { it > 0 },
             height = height.takeIf { it > 0 },
+            durationMs = duration.takeIf { it > 0 },
         )
     }
 
@@ -71,18 +75,18 @@ class MetaCache(
     val reads = AtomicLong()
 
     /** The cached metadata for [e], or null if it has not been read (or the file changed since). */
-    fun cached(e: Entry): ImageMeta? = synchronized(records) {
+    fun cached(e: Entry): MediaMeta? = synchronized(records) {
         load()
         records[key(e)]?.takeIf { it.size == e.size && it.modified == e.lastModified }?.meta()
     }
 
     /**
      * Metadata for every entry in [entries], reading the uncached ones on [threads] threads.
-     * A file that cannot be opened maps to [ImageMeta.EMPTY] and is not remembered, so the next
+     * A file that cannot be opened maps to [MediaMeta.EMPTY] and is not remembered, so the next
      * request tries it again (SAF providers fail transiently).
      */
-    fun getAll(entries: Collection<Entry>): Map<Entry, ImageMeta> {
-        val out = HashMap<Entry, ImageMeta>(entries.size * 2)
+    fun getAll(entries: Collection<Entry>): Map<Entry, MediaMeta> {
+        val out = HashMap<Entry, MediaMeta>(entries.size * 2)
         val missing = ArrayList<Entry>()
         for (e in entries) cached(e)?.let { out[e] = it } ?: missing.add(e)
         if (missing.isEmpty()) return out
@@ -100,15 +104,15 @@ class MetaCache(
                     dirty = true
                 }
             }
-            out[e] = meta ?: ImageMeta.EMPTY
+            out[e] = meta ?: MediaMeta.EMPTY
         }
         return out
     }
 
-    private fun readFile(e: Entry): ImageMeta? {
+    private fun readFile(e: Entry): MediaMeta? {
         reads.incrementAndGet()
         return try {
-            ImageMetaReader.read(e.size) { offset -> storage.open(e.path, offset) }
+            MediaMetaReader.read(e.size) { offset -> storage.open(e.path, offset) }
         } catch (ex: IOException) {
             null
         } catch (ex: SecurityException) {
@@ -138,6 +142,7 @@ class MetaCache(
                     out.writeInt(r.offset)
                     out.writeInt(r.width)
                     out.writeInt(r.height)
+                    out.writeLong(r.duration)
                 }
             }
             if (!tmp.renameTo(f)) tmp.delete()
@@ -163,7 +168,7 @@ class MetaCache(
                 val n = input.readInt()
                 repeat(minOf(n, capacity)) {
                     val k = input.readLong()
-                    records[k] = Record(input.readLong(), input.readLong(), input.readLong(), input.readInt(), input.readInt(), input.readInt())
+                    records[k] = Record(input.readLong(), input.readLong(), input.readLong(), input.readInt(), input.readInt(), input.readInt(), input.readLong())
                 }
             }
         } catch (e: Exception) {
@@ -180,7 +185,7 @@ class MetaCache(
     }
 
     private companion object {
-        const val MAGIC = 0x4C4D4501 // "LME" v1
+        const val MAGIC = 0x4C4D4502 // "LME" v2: v1 records had no duration
         const val NONE_LONG = Long.MIN_VALUE
         const val NONE_INT = Int.MIN_VALUE
     }

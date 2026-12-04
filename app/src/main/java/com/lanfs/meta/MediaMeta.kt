@@ -9,16 +9,18 @@ import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 
 /**
- * What the JSON API reports about an image. Any field is null when the file does not say.
- * [width] and [height] are as displayed, after the EXIF orientation (or HEIF `irot`).
+ * What the JSON API reports about an image or video. Any field is null when the file does not say.
+ * [width] and [height] are as displayed, after the EXIF orientation, HEIF `irot` or video track matrix.
  */
-data class ImageMeta(
-    /** EXIF DateTimeOriginal: the camera's wall-clock time. */
+data class MediaMeta(
+    /** EXIF DateTimeOriginal (the camera's wall-clock time), or a video's creation time in UTC. */
     val taken: LocalDateTime? = null,
-    /** EXIF OffsetTimeOriginal, when the camera recorded it. */
+    /** EXIF OffsetTimeOriginal when the camera recorded it; UTC for videos. */
     val takenOffset: ZoneOffset? = null,
     val width: Int? = null,
     val height: Int? = null,
+    /** Videos only. */
+    val durationMs: Long? = null,
 ) {
     /** `2024-03-05T14:22:10+08:00`, or `2024-03-05T14:22:10` without an offset. */
     fun takenText(): String? = taken?.let { ISO_SECONDS.format(it) + (takenOffset?.id ?: "") }
@@ -29,26 +31,27 @@ data class ImageMeta(
     }
 
     companion object {
-        val EMPTY = ImageMeta()
+        val EMPTY = MediaMeta()
         private val ISO_SECONDS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")
     }
 }
 
 /**
- * Reads [ImageMeta] from JPEG, HEIF (HEIC/AVIF), DNG, PNG, WebP, GIF and BMP headers, without
- * decoding pixels. Pure JVM so tests run it on real bytes, and it reads only the blocks it needs
- * (usually the first 64 KB), which matters when every open goes through SAF.
+ * Reads [MediaMeta] from JPEG, HEIF (HEIC/AVIF), DNG, PNG, WebP, GIF and BMP headers, and from
+ * MP4, MOV and 3GP movie headers, without decoding pixels. Pure JVM so tests run it on real bytes,
+ * and it reads only the blocks it needs (usually the first 64 KB; a movie whose `moov` follows
+ * its media data costs one more), which matters when every open goes through SAF.
  */
-object ImageMetaReader {
+object MediaMetaReader {
 
     /**
      * [open] returns the file from a byte offset. Throws [IOException] if the file cannot be
-     * read (possibly transient); a file it can read but not understand gives [ImageMeta.EMPTY].
+     * read (possibly transient); a file it can read but not understand gives [MediaMeta.EMPTY].
      */
     @Throws(IOException::class)
-    fun read(size: Long, open: (offset: Long) -> InputStream): ImageMeta {
+    fun read(size: Long, open: (offset: Long) -> InputStream): MediaMeta {
         val src = BlockReader(size, open)
-        return orNull { parse(src) } ?: ImageMeta.EMPTY
+        return orNull { parse(src) } ?: MediaMeta.EMPTY
     }
 
     /** Runs [block], treating a malformed or truncated structure as absent. */
@@ -58,21 +61,21 @@ object ImageMetaReader {
         null
     }
 
-    private fun parse(s: BlockReader): ImageMeta = when {
-        s.size < 12 -> ImageMeta.EMPTY
+    private fun parse(s: BlockReader): MediaMeta = when {
+        s.size < 12 -> MediaMeta.EMPTY
         s.u16be(0) == 0xFFD8 -> jpeg(s)
         s.u32be(0) == 0x49492A00L || s.u32be(0) == 0x4D4D002AL -> tiffFile(s)
-        s.u32be(4) == FTYP -> heif(s)
+        s.u32be(4) == FTYP -> isoBmff(s)
         s.u32be(0) == 0x89504E47L -> png(s)
         s.u32be(0) == RIFF && s.u32be(8) == WEBP -> webp(s)
         s.u32be(0) == 0x47494638L -> sized(s.u16le(6), s.u16le(8)) // GIF8
         s.u16be(0) == 0x424D -> sized(s.i32le(18), Math.abs(s.i32le(22))) // BM
-        else -> ImageMeta.EMPTY
+        else -> MediaMeta.EMPTY
     }
 
     // ---- JPEG: walk markers up to the first SOF; EXIF's APP1 comes before it. ----
 
-    private fun jpeg(s: BlockReader): ImageMeta {
+    private fun jpeg(s: BlockReader): MediaMeta {
         var pos = 2L
         var exif: Tiff? = null
         repeat(MAX_SEGMENTS) {
@@ -98,7 +101,7 @@ object ImageMetaReader {
 
     // ---- TIFF-based raw (DNG): IFD0 is usually a preview; the raw IFD has NewSubfileType 0. ----
 
-    private fun tiffFile(s: BlockReader): ImageMeta {
+    private fun tiffFile(s: BlockReader): MediaMeta {
         val tiff = Tiff.at(s, 0)
         val raw = (listOf(tiff.ifd0) + tiff.subIfds()).firstOrNull { (orNull { it.int(TAG_NEW_SUBFILE_TYPE) } ?: 0) == 0 } ?: tiff.ifd0
         val crop = raw.ints(TAG_DEFAULT_CROP_SIZE)
@@ -107,10 +110,63 @@ object ImageMetaReader {
         return withTiff(tiff, w, h)
     }
 
-    // ---- HEIF / AVIF (ISO BMFF): dimensions from the primary item's ispe + irot, EXIF from the Exif item. ----
+    /** A movie when the top level has a `moov`, otherwise a HEIF image. */
+    private fun isoBmff(s: BlockReader): MediaMeta {
+        val top = boxes(s, 0, s.size)
+        return top.firstOrNull { it.type == MOOV }?.let { movie(s, it) } ?: heif(s, top)
+    }
 
-    private fun heif(s: BlockReader): ImageMeta {
-        val meta = boxes(s, 0, s.size).firstOrNull { it.type == META } ?: return ImageMeta.EMPTY
+    // ---- MP4 / MOV / 3GP: time and length from mvhd, size from the first video track's tkhd. ----
+
+    /**
+     * Walks `moov` by box sizes alone: recorders often write it after gigabytes of `mdat`, and
+     * its sample tables (`stbl`) run to megabytes. Neither is read.
+     */
+    private fun movie(s: BlockReader, moov: Box): MediaMeta {
+        val children = boxes(s, moov.body, moov.end)
+        val header = children.firstOrNull { it.type == MVHD }?.let { orNull { movieHeader(s, it) } } ?: MediaMeta.EMPTY
+        val size = orNull { children.filter { it.type == TRAK }.firstNotNullOfOrNull { videoSize(s, it) } }
+        return header.copy(width = size?.first.positive(), height = size?.second.positive())
+    }
+
+    /** Creation time and length. mvhd counts seconds from 1904 in UTC; 0 (never set) and anything up to 1970 mean unknown. */
+    private fun movieHeader(s: BlockReader, mvhd: Box): MediaMeta {
+        val v1 = s.u8(mvhd.body) == 1
+        val created = if (v1) s.u64be(mvhd.body + 4) else s.u32be(mvhd.body + 4)
+        val timescale = s.u32be(mvhd.body + if (v1) 20 else 12)
+        val duration = if (v1) s.u64be(mvhd.body + 24) else s.u32be(mvhd.body + 16).takeIf { it != 0xFFFFFFFFL } ?: 0
+        val since1970 = created - SECONDS_1904_TO_1970
+        val taken = if (since1970 > 0) orNull { LocalDateTime.ofEpochSecond(since1970, 0, ZoneOffset.UTC) } else null
+        return MediaMeta(
+            taken = taken,
+            takenOffset = taken?.let { ZoneOffset.UTC },
+            // 0 when unknown, as in a fragmented MP4, whose length lives in its fragments.
+            durationMs = if (duration > 0 && timescale > 0) duration / timescale * 1000 + duration % timescale * 1000 / timescale else null,
+        )
+    }
+
+    /**
+     * The displayed size of [trak] if its handler is `vide`: the tkhd's 16.16 width and height,
+     * swapped when its matrix turns the picture a quarter (phones record portrait video that way).
+     */
+    private fun videoSize(s: BlockReader, trak: Box): Pair<Int, Int>? {
+        val children = boxes(s, trak.body, trak.end)
+        val mdia = children.firstOrNull { it.type == MDIA } ?: return null
+        val hdlr = boxes(s, mdia.body, mdia.end).firstOrNull { it.type == HDLR } ?: return null
+        if (s.u32be(hdlr.body + 8) != VIDE) return null
+        val tkhd = children.firstOrNull { it.type == TKHD } ?: return null
+        val matrix = tkhd.body + if (s.u8(tkhd.body) == 1) 52 else 40
+        val a = s.u32be(matrix).toInt()
+        val b = s.u32be(matrix + 4).toInt()
+        val w = (s.u32be(matrix + 36) shr 16).toInt()
+        val h = (s.u32be(matrix + 40) shr 16).toInt()
+        return if (Math.abs(b) > Math.abs(a)) h to w else w to h
+    }
+
+    // ---- HEIF / AVIF: dimensions from the primary item's ispe + irot, EXIF from the Exif item. ----
+
+    private fun heif(s: BlockReader, top: Sequence<Box>): MediaMeta {
+        val meta = top.firstOrNull { it.type == META } ?: return MediaMeta.EMPTY
         val children = boxes(s, meta.body + 4, meta.end) // meta is a FullBox
         var primary = -1L
         val types = HashMap<Long, Long>()
@@ -153,7 +209,7 @@ object ImageMetaReader {
             if (length < 8) null else orNull { Tiff.at(s, offset + 4 + s.u32be(offset)) }
         }
         // HEIF rotates with irot; its EXIF Orientation is informational, so it is not applied again.
-        return ImageMeta(
+        return MediaMeta(
             taken = orNull { tiff?.taken() },
             takenOffset = orNull { tiff?.offset() },
             width = w.positive(),
@@ -202,25 +258,28 @@ object ImageMetaReader {
 
     private class Box(val type: Long, val body: Long, val end: Long)
 
-    private fun boxes(s: BlockReader, start: Long, end: Long): List<Box> {
-        val out = ArrayList<Box>()
+    /**
+     * The boxes from [start] to [end], read lazily: each header is read only when the caller gets
+     * that far, so stopping at the box it wants never touches the blocks past it.
+     */
+    private fun boxes(s: BlockReader, start: Long, end: Long): Sequence<Box> = sequence {
         var p = start
-        while (p + 8 <= end && out.size < MAX_BOXES) {
+        var count = 0
+        while (p + 8 <= end && count++ < MAX_BOXES) {
             var size = s.u32be(p)
             val type = s.u32be(p + 4)
             var header = 8L
             if (size == 1L) { size = s.u64be(p + 8); header = 16 }
             if (size == 0L) size = end - p
-            if (size < header || p + size > end) break
-            out += Box(type, p + header, p + size)
+            if (size < header || size > end - p) break
+            yield(Box(type, p + header, p + size))
             p += size
         }
-        return out
     }
 
     // ---- PNG: IHDR, plus an eXIf chunk if it comes before the image data. ----
 
-    private fun png(s: BlockReader): ImageMeta {
+    private fun png(s: BlockReader): MediaMeta {
         val w = s.u32be(16).toInt()
         val h = s.u32be(20).toInt()
         var p = 8L
@@ -238,7 +297,7 @@ object ImageMetaReader {
 
     // ---- WebP: canvas size from VP8X / VP8 / VP8L, EXIF from its chunk. ----
 
-    private fun webp(s: BlockReader): ImageMeta {
+    private fun webp(s: BlockReader): MediaMeta {
         var w: Int? = null
         var h: Int? = null
         var exif: Tiff? = null
@@ -268,12 +327,12 @@ object ImageMetaReader {
 
     // ---- shared ----
 
-    private fun sized(w: Int, h: Int) = ImageMeta(width = w.positive(), height = h.positive())
+    private fun sized(w: Int, h: Int) = MediaMeta(width = w.positive(), height = h.positive())
 
     /** Combines pixel dimensions with what the EXIF says, swapping them for orientations 5–8. */
-    private fun withTiff(tiff: Tiff?, w: Int?, h: Int?): ImageMeta {
+    private fun withTiff(tiff: Tiff?, w: Int?, h: Int?): MediaMeta {
         val turned = (orNull { tiff?.ifd0?.int(TAG_ORIENTATION) } ?: 1) in 5..8
-        return ImageMeta(
+        return MediaMeta(
             taken = orNull { tiff?.taken() },
             takenOffset = orNull { tiff?.offset() },
             width = (if (turned) h else w).positive(),
@@ -360,6 +419,7 @@ object ImageMetaReader {
         null
     }
 
+    private const val SECONDS_1904_TO_1970 = 2_082_844_800L
     private const val MAX_SEGMENTS = 512
     private const val MAX_BOXES = 4096
 
@@ -375,6 +435,13 @@ object ImageMetaReader {
 
     private fun fourCC(s: String) = s.fold(0L) { acc, c -> (acc shl 8) or c.code.toLong() }
     private val FTYP = fourCC("ftyp")
+    private val MOOV = fourCC("moov")
+    private val MVHD = fourCC("mvhd")
+    private val TRAK = fourCC("trak")
+    private val TKHD = fourCC("tkhd")
+    private val MDIA = fourCC("mdia")
+    private val HDLR = fourCC("hdlr")
+    private val VIDE = fourCC("vide")
     private val META = fourCC("meta")
     private val PITM = fourCC("pitm")
     private val IINF = fourCC("iinf")
@@ -402,7 +469,8 @@ internal class Malformed : RuntimeException()
 
 /**
  * Random access over [open] in 64 KB blocks, each opened at most once. The first block is read
- * eagerly; a header that points further away (a HEIC's Exif item in `mdat`) costs one more open.
+ * eagerly; a header that points further away (a HEIC's Exif item in `mdat`, a movie's `moov`
+ * after its `mdat`) costs one more open.
  */
 internal class BlockReader(val size: Long, private val open: (Long) -> InputStream) {
     private val blocks = HashMap<Long, ByteArray>()

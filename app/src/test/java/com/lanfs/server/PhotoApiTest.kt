@@ -1,8 +1,8 @@
 package com.lanfs.server
 
 import com.lanfs.meta.MetaCache
-import com.lanfs.meta.TestImages
-import com.lanfs.meta.TestImages.exifTags
+import com.lanfs.meta.TestMedia
+import com.lanfs.meta.TestMedia.exifTags
 import com.lanfs.storage.FileStorage
 import com.lanfs.storage.RelPath
 import com.lanfs.storage.Storage
@@ -60,13 +60,13 @@ class PhotoApiTest {
         cacheDir = tmp.newFolder("cache")
         File(root, "Photos").mkdirs()
         // Natural order: a, b, c, notes, raw, rot, wechat. Comments give each one's capture time in UTC.
-        write("a.jpg", TestImages.jpeg(40, 30, exifTags(taken = "2023:05:01 10:00:00")), "2025-01-01T00:00:00Z") // 02:00Z, via the phone's zone
-        write("b.jpg", TestImages.jpeg(40, 30, exifTags(taken = "2023:05:01 23:30:00", offset = "+08:00")), "2025-01-01T00:00:00Z") // 15:30Z
-        write("c.heic", TestImages.heic(4032, 3024, 1, exifTags(taken = "2023:05:02 09:00:00", offset = "+08:00")), "2023-05-01T05:00:00Z") // May 2
+        write("a.jpg", TestMedia.jpeg(40, 30, exifTags(taken = "2023:05:01 10:00:00")), "2025-01-01T00:00:00Z") // 02:00Z, via the phone's zone
+        write("b.jpg", TestMedia.jpeg(40, 30, exifTags(taken = "2023:05:01 23:30:00", offset = "+08:00")), "2025-01-01T00:00:00Z") // 15:30Z
+        write("c.heic", TestMedia.heic(4032, 3024, 1, exifTags(taken = "2023:05:02 09:00:00", offset = "+08:00")), "2023-05-01T05:00:00Z") // May 2
         write("notes.txt", "hi".toByteArray(), "2023-05-01T06:00:00Z")
-        write("raw.dng", TestImages.dng(4048, 3036, 4000, 3000, exifTags(taken = "2023:05:01 08:00:00")), "2025-01-01T00:00:00Z") // 00:00Z
-        write("rot.jpg", TestImages.jpeg(400, 300, exifTags(taken = "2024:01:01 00:00:00", orientation = 6)), "2023-05-01T03:00:00Z") // 2024
-        write("wechat.jpg", TestImages.jpeg(40, 30), "2023-05-01T12:00:00Z") // no EXIF: falls back to mtime
+        write("raw.dng", TestMedia.dng(4048, 3036, 4000, 3000, exifTags(taken = "2023:05:01 08:00:00")), "2025-01-01T00:00:00Z") // 00:00Z
+        write("rot.jpg", TestMedia.jpeg(400, 300, exifTags(taken = "2024:01:01 00:00:00", orientation = 6)), "2023-05-01T03:00:00Z") // 2024
+        write("wechat.jpg", TestMedia.jpeg(40, 30), "2023-05-01T12:00:00Z") // no EXIF: falls back to mtime
         start()
     }
 
@@ -144,7 +144,7 @@ class PhotoApiTest {
         assertEquals(0, storage.opens.get())
 
         // An edited photo (new size and mtime) is read again, and only it.
-        write("a.jpg", TestImages.jpeg(40, 30, exifTags(taken = "2023:06:01 10:00:00", offset = "+08:00")), "2025-02-01T00:00:00Z")
+        write("a.jpg", TestMedia.jpeg(40, 30, exifTags(taken = "2023:06:01 10:00:00", offset = "+08:00")), "2025-02-01T00:00:00Z")
         assertEquals(expected - "a.jpg", names("$may1&time=taken"))
         assertEquals(1, storage.opens.get())
     }
